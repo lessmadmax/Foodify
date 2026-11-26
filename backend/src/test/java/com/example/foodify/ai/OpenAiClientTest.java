@@ -93,8 +93,9 @@ class OpenAiClientTest {
         assertFalse(sent.path("store").asBoolean());
         assertTrue(sent.path("text").path("format").path("strict").asBoolean());
         var prompt=sent.path("input").get(0).path("content").get(0).path("text").asText();
+        assertTrue(prompt.contains("그릇 종류만 판별"));
         assertTrue(prompt.contains("깊이·두께·중량 숫자는 추정하지 마세요"));
-        assertTrue(prompt.contains("테두리 평면"));
+        assertFalse(sent.path("text").path("format").path("schema").path("properties").has("rimPoints"));
         assertFalse(prompt.contains("5.8"));
     }
     @Test void incompleteResponseIsNotAccepted(){response="{\"status\":\"incomplete\",\"output\":[]}";assertEquals("OPENAI_INCOMPLETE",assertThrows(ApiError.class,()->client(2).analyze(List.of(new byte[]{1}))).code);}

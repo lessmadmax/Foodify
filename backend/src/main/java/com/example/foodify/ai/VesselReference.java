@@ -14,7 +14,7 @@ public final class VesselReference {
         if(!Set.of("high","medium","low").contains(confidence)) throw ApiError.conflict("AI_INVALID_OUTPUT");
         if(!DEPTHS.containsKey(type) && !"unknown".equals(type)) throw ApiError.conflict("AI_INVALID_OUTPUT");
         var rim=new ArrayList<List<Double>>();
-        var points=output.path("rimPoints");
+        var points=output.has("rimPoints")?output.path("rimPoints"):com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
         if(!points.isArray() || points.size()>24) throw ApiError.conflict("AI_INVALID_OUTPUT");
         for(var p:points) {
             if(!p.path("x").isNumber()||!p.path("y").isNumber()) throw ApiError.conflict("AI_INVALID_OUTPUT");
@@ -22,7 +22,7 @@ public final class VesselReference {
             if(!Double.isFinite(x)||!Double.isFinite(y)||x<0||x>1||y<0||y>1) throw ApiError.conflict("AI_INVALID_OUTPUT");
             rim.add(List.of(x,y));
         }
-        boolean usable=DEPTHS.containsKey(type)&&"high".equals(confidence)&&rim.size()>=8;
+        boolean usable=DEPTHS.containsKey(type)&&"high".equals(confidence);
         var result=new LinkedHashMap<String,Object>();
         result.put("vesselType",type);result.put("confidence",confidence);result.put("usable",usable);
         result.put("rimPoints",rim);result.put("depthBasis","internet_category_default_v1");
@@ -60,7 +60,23 @@ public final class VesselReference {
             }
             if(points.size()<8)throw ApiError.bad("INVALID_VESSEL_REFERENCE");
             result.put("rimPoints",points);
-        } else result.put("reason",input.path("reason").asText("vessel_not_available_or_uncertain").substring(0,Math.min(100,input.path("reason").asText("vessel_not_available_or_uncertain").length())));
+            boolean sam="mobile_sam_outer_boundary".equals(input.path("boundarySource").asText());
+            result.put("boundarySource",sam?"mobile_sam_outer_boundary":"legacy_ai_rim");
+            if(sam)result.put("rimAssumption","top_down_outer_boundary_is_rim");
+            if(input.has("measurementSelection")) {
+                String selected=input.path("selectedCandidate").asText();
+                int attempted=input.path("candidateCount").asInt(0),valid=input.path("validCandidateCount").asInt(0);
+                if(!"validated_candidates_v1".equals(input.path("measurementSelection").asText())
+                    ||!selected.matches("fused|single:frame-[0-9]{2}")||attempted<1||attempted>11||valid<1||valid>attempted)
+                    throw ApiError.bad("INVALID_VESSEL_REFERENCE");
+                result.put("measurementSelection","validated_candidates_v1");result.put("selectedCandidate",selected);
+                result.put("candidateCount",attempted);result.put("validCandidateCount",valid);
+            }
+        } else {
+            String reason=input.path("reason").asText("vessel_not_available_or_uncertain");
+            result.put("reason",reason.substring(0,Math.min(100,reason.length())));
+            result.put("boundarySource","mobile_sam_outer_boundary".equals(input.path("boundarySource").asText())?"mobile_sam_outer_boundary":"unavailable");
+        }
         return result;
     }
 }

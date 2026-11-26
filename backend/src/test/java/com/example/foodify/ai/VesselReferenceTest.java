@@ -15,6 +15,10 @@ class VesselReferenceTest {
         var r=VesselReference.normalize(json.read(detection("flat_plate","high")));
         assertEquals(0.8,r.get("internalDepthCm"));assertEquals(true,r.get("usable"));assertEquals(false,r.get("volumeValidated"));
     }
+    @Test void classificationDoesNotRequireAiCoordinates() {
+        var r=VesselReference.normalize(json.read("{\"vesselType\":\"flat_plate\",\"confidence\":\"high\"}"));
+        assertEquals(true,r.get("usable"));assertEquals(java.util.List.of(),r.get("rimPoints"));
+    }
     @Test void uncertaintyNeverEnablesCorrection() {
         for(String type:new String[]{"unknown","soup_bowl"}) {
             var r=VesselReference.normalize(json.read(detection(type,"low")));
@@ -30,6 +34,14 @@ class VesselReferenceTest {
             VesselReference.normalize(json.read(detection("flat_plate","high"))).get("rimPoints")));
         var stored=VesselReference.measurement(input);
         assertEquals(.8,stored.get("internalDepthCm"));assertEquals(false,stored.get("volumeValidated"));
+        input.put("measurementSelection","validated_candidates_v1");input.put("selectedCandidate","single:frame-02");
+        input.put("candidateCount",4);input.put("validCandidateCount",2);
+        var selected=VesselReference.measurement(input);
+        assertEquals("single:frame-02",selected.get("selectedCandidate"));
+        assertEquals(2,selected.get("validCandidateCount"));
+        input.put("validCandidateCount",5);
+        assertThrows(RuntimeException.class,()->VesselReference.measurement(input));
+        input.put("validCandidateCount",2);
         input.put("rimDistanceMm",Double.NaN);
         assertThrows(RuntimeException.class,()->VesselReference.measurement(input));
     }

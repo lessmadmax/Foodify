@@ -8,8 +8,9 @@ import 'food_region_screen.dart';
 
 /// Meal-flow AR weight (area × height, M12): capture → user taps the food and
 /// MobileSAM cuts the outline on the device → user confirms → on-device plate
-/// distance, top-view area and measured mean height (AI height only when the
-/// device cannot measure it) → grams = area × height × category density.
+/// vessel type → stored internal depth + observed rim/food surface → mean height
+/// and top-view area → grams = area × height × category density.
+/// Missing vessel/geometry stops calculation; AI does not replace food height.
 /// The depth volume is kept only as a reference. Returns the AREA_HEIGHT
 /// measurement; the server recomputes the weight on save.
 class ArWeightScreen extends StatefulWidget {
@@ -35,6 +36,8 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
   /// Area × height result: on-device scale + server height/weight preview.
   Map<String, dynamic>? scale, height;
   Map<String, dynamic>? vesselReference;
+  Map<String, dynamic>? vesselClassification;
+  String? vesselRegionKey;
   bool vesselAttempted = false;
   String heightError = '';
   String? framePath;
@@ -85,6 +88,8 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
       foodRegion = null;
       baseRegion = null;
       vesselReference = null;
+      vesselClassification = null;
+      vesselRegionKey = null;
       vesselAttempted = false;
       result = null;
       scale = null;
@@ -260,29 +265,71 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
   }
 
   Future<void> detectVessel() async {
-    if (vesselAttempted || widget.api == null) return;
-    vesselAttempted = true;
+    if (widget.api == null) return;
     final frame = framePath;
+    if (!vesselAttempted) {
+      vesselAttempted = true;
+      try {
+        final bytes = await File(preview!['imagePath'] as String).readAsBytes();
+        final answer = Map<String, dynamic>.from(
+          await widget.api!.request(
+                'POST',
+                '/ar/vessel',
+                data: {
+                  'foodName': widget.foodName,
+                  'imageBase64': base64Encode(bytes),
+                },
+              )
+              as Map,
+        );
+        if (!mounted || framePath != frame) return;
+        vesselClassification = answer;
+      } catch (_) {
+        if (!mounted || framePath != frame) return;
+        vesselClassification = {
+          'usable': false,
+          'vesselType': 'unknown',
+          'reason': 'classification_unavailable',
+        };
+      }
+    }
+    if (!mounted || framePath != frame) return;
+    final classification = vesselClassification ?? const <String, dynamic>{};
+    if (classification['usable'] != true) {
+      vesselReference = {
+        ...classification,
+        'usable': false,
+        'rimPoints': const [],
+      };
+      return;
+    }
+    final key = '$frame|${jsonEncode(foodRegion?['foodPolygons'])}';
+    if (vesselRegionKey == key) return;
     try {
-      final bytes = await File(preview!['imagePath'] as String).readAsBytes();
-      final answer = Map<String, dynamic>.from(
-        await widget.api!.request(
-              'POST',
-              '/ar/vessel',
-              data: {
-                'foodName': widget.foodName,
-                'imageBase64': base64Encode(bytes),
-              },
-            )
+      final boundary = Map<String, dynamic>.from(
+        await channel.invokeMethod('segmentVessel', {
+              'framePath': frame,
+              'foodRegion': foodRegion,
+            })
             as Map,
       );
-      if (mounted && framePath == frame) vesselReference = answer;
+      if (!mounted || framePath != frame) return;
+      vesselReference = {
+        ...classification,
+        ...boundary,
+        'rimPoints': boundary['rimPoints'] ?? const [],
+        'usable':
+            boundary['found'] == true &&
+            boundary['boundarySource'] == 'mobile_sam_outer_boundary',
+      };
+      vesselRegionKey = key;
     } catch (_) {
       if (mounted && framePath == frame) {
         vesselReference = {
+          ...classification,
           'usable': false,
-          'vesselType': 'unknown',
-          'reason': 'detection_unavailable',
+          'rimPoints': const [],
+          'reason': 'segmentation_unavailable',
         };
       }
     }
@@ -297,6 +344,15 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
     });
     await detectVessel();
     if (!mounted) return;
+    if (vesselReference?['usable'] != true) {
+      final classified = vesselClassification?['usable'] == true;
+      setState(
+        () => heightError = classified
+            ? '그릇 경계를 확인하지 못해 저장된 접시 깊이를 적용할 수 없습니다. 중량을 계산하지 않았습니다.'
+            : '그릇 종류를 확실히 확인하지 못해 저장된 접시 깊이를 선택할 수 없습니다. 서버 연결과 촬영 사진을 확인해 주세요.',
+      );
+      return;
+    }
     final region = {
       'framePath': framePath,
       'foodName': widget.foodName,
@@ -318,68 +374,53 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
       await channel.invokeMethod('scale', region) as Map,
     );
     if (!mounted) return;
+    if ((measured['vesselReference'] as Map?)?['applied'] != true) {
+      setState(
+        () => heightError =
+            '접시 깊이를 적용한 바닥 위치를 확인하지 못했습니다. 다른 기준면으로 대신 계산하지 않습니다.',
+      );
+      return;
+    }
     setState(() => scale = measured);
+    final measuredHeight = measured['measuredHeightCm'];
+    if (measuredHeight is! num ||
+        !measuredHeight.isFinite ||
+        measuredHeight <= 0) {
+      setState(
+        () => heightError =
+            '접시 깊이로 바닥 위치는 추정했지만 음식 표면의 높이를 확보하지 못했습니다. 음식 높이와 중량을 임의로 추정하지 않았습니다.',
+      );
+      return;
+    }
     final api = widget.api;
     if (api == null) {
-      setState(() => heightError = '서버에 연결되지 않아 AI 높이를 받을 수 없습니다.');
+      setState(() => heightError = '서버에 연결되지 않아 밀도와 중량을 계산할 수 없습니다.');
       return;
     }
-    // Height measured on the device (depth or feature points) is used first; no AI call then.
-    final measuredHeight = measured['measuredHeightCm'];
-    if (measuredHeight is num && measuredHeight > 0) {
-      try {
-        final answer = Map<String, dynamic>.from(
-          await api.request(
-                'POST',
-                '/ar/preview',
-                data: {
-                  'foodName': widget.foodName,
-                  'foodId': widget.foodId ?? '',
-                  'areaCm2': measured['areaCm2'],
-                  'heightCm': measuredHeight,
-                  'distanceMm': measured['distanceMm'],
-                },
-              )
-              as Map,
-        );
-        answer['heightMethod'] = measured['measuredHeightSource'];
-        answer['heightSampleCount'] = measured['measuredHeightSamples'];
-        if (mounted) setState(() => height = answer);
-      } catch (e) {
-        debugPrint('AR preview request failed: $e');
-        if (mounted) {
-          setState(() => heightError = '예상 중량 계산 실패: ${errorText(e)}');
-        }
-      }
-      return;
-    }
+    // The vessel depth locates the bottom; AR samples locate the food surface.
+    // /ar/preview is arithmetic only. Never request an LLM height as a fallback.
     try {
-      final bytes = await File(preview!['imagePath'] as String).readAsBytes();
       final answer = Map<String, dynamic>.from(
         await api.request(
               'POST',
-              '/ar/height',
+              '/ar/preview',
               data: {
                 'foodName': widget.foodName,
                 'foodId': widget.foodId ?? '',
-                'imageBase64': base64Encode(bytes),
-                for (final key in const [
-                  'distanceMm',
-                  'mmPerPixel',
-                  'photoWidthCm',
-                  'photoHeightCm',
-                  'areaCm2',
-                ])
-                  key: measured[key],
+                'areaCm2': measured['areaCm2'],
+                'heightCm': measuredHeight,
+                'distanceMm': measured['distanceMm'],
               },
             )
             as Map,
       );
+      answer['heightMethod'] = measured['measuredHeightSource'];
+      answer['heightSampleCount'] = measured['measuredHeightSamples'];
       if (mounted) setState(() => height = answer);
     } catch (e) {
+      debugPrint('AR preview request failed: $e');
       if (mounted) {
-        debugPrint('AR height request failed: $e');
-        setState(() => heightError = 'AI 높이 추정 실패: ${errorText(e)}');
+        setState(() => heightError = '예상 중량 계산 실패: ${errorText(e)}');
       }
     }
   }
@@ -392,15 +433,13 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
     _ => null,
   };
 
-  /// Where the mean height came from: device measurement (depth / feature points) or the AI answers.
+  /// Surface observations are relative to a bottom estimated from category depth.
   String heightLabel(Map<String, dynamic> h) => switch (h['heightMethod']) {
     'DEPTH' =>
-      '깊이로 잰 평균 높이 ${fixed(h['heightCm'], 2)} cm (깊이 ${h['heightSampleCount'] ?? '-'}점)',
+      '접시 깊이 기준 평균 높이 ${fixed(h['heightCm'], 2)} cm (표면 깊이 ${h['heightSampleCount'] ?? '-'}점)',
     'FEATURE_POINTS' =>
-      '특징점으로 잰 평균 높이 ${fixed(h['heightCm'], 2)} cm (특징점 ${h['heightSampleCount'] ?? '-'}개)',
-    _ =>
-      'AI 평균 높이 ${fixed(h['heightCm'], 2)} cm '
-          '(3회: ${[for (final s in (h['heightSamples'] as List? ?? [])) fixed(s, 2)].join(', ')})',
+      '접시 깊이 기준 평균 높이 ${fixed(h['heightCm'], 2)} cm (표면 특징점 ${h['heightSampleCount'] ?? '-'}개)',
+    _ => '평균 높이 ${fixed(h['heightCm'], 2)} cm',
   };
 
   String fixed(Object? value, int digits) =>
@@ -548,11 +587,7 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
             Text(note, style: Theme.of(context).textTheme.bodySmall),
         ],
         if (busy && confirmed && scale != null && height == null)
-          Text(
-            scale?['measuredHeightCm'] is num
-                ? '측정한 높이로 예상 중량을 계산하는 중…'
-                : '높이를 측정하지 못해 AI가 음식 평균 높이를 추정하는 중…',
-          ),
+          const Text('접시 깊이 기준 높이로 예상 중량을 계산하는 중…'),
         if (heightError.isNotEmpty)
           Text(heightError, style: const TextStyle(color: Colors.red)),
         if (height != null) ...[

@@ -75,9 +75,8 @@ class SamSegmenter(private val activity:Activity) {
         return mapOf("prepared" to true,"imageWidth" to w,"imageHeight" to h,"elapsedMs" to (System.nanoTime()-started)/1e6)
     }
     /** Food mask from taps ([points]: u, v, label 1 food / 0 not food) and an optional normalized [box]. */
-    @Synchronized fun segment(photo:File,points:List<Triple<Double,Double,Int>>,box:DoubleArray?=null):Map<String,Any?> {
+    private fun mask(photo:File,points:List<Triple<Double,Double,Int>>,box:DoubleArray?=null):Pair<BooleanArray,Double> {
         val (enc,dec)=sessions()
-        val started=System.nanoTime()
         val (embeddings,w,h)=encode(photo,enc)
         val (coords,labels)=SamGeometry.prompt(points,box,w,h)
         val n=labels.size.toLong()
@@ -97,11 +96,39 @@ class SamSegmenter(private val activity:Activity) {
                 score=(out[1] as OnnxTensor).floatBuffer.get(0)
             }
         } finally { inputs.values.forEach { it.close() } }
+        return Pair(mask,score.toDouble())
+    }
+    @Synchronized fun segment(photo:File,points:List<Triple<Double,Double,Int>>,box:DoubleArray?=null):Map<String,Any?> {
+        val started=System.nanoTime()
+        val (_,w,h)=encode(photo,sessions().first)
+        val (mask,score)=mask(photo,points,box)
         val polygons=SamGeometry.polygons(mask,w,h)
         require(polygons.isNotEmpty()) { "누른 곳에서 음식 영역을 찾지 못했습니다. 음식 위를 다시 눌러 주세요." }
         return mapOf("source" to if(box==null) "tap_sam" else "ai_box_sam","foodPolygons" to polygons.map { p -> p.map { listOf(it.first,it.second) } },
-            "maskPixels" to mask.count { it },"pieces" to polygons.size,"predictedIou" to score.toDouble(),
+            "maskPixels" to mask.count { it },"pieces" to polygons.size,"predictedIou" to score,
             "elapsedMs" to (System.nanoTime()-started)/1e6)
+    }
+    /** Automatic candidates around the confirmed food; no user vessel taps and no LLM coordinates. */
+    @Synchronized fun segmentVessel(photo:File,food:List<List<Pair<Double,Double>>>):Map<String,Any?> {
+        val started=System.nanoTime();val (_,w,h)=encode(photo,sessions().first)
+        val prompts=VesselGeometry.prompts(food)
+        var best:VesselGeometry.Candidate?=null
+        for(points in prompts) {
+            val (mask,score)=mask(photo,points)
+            val candidate=VesselGeometry.candidate(mask,w,h,food,score)
+            val previous=best
+            if(candidate!=null && (previous==null||candidate.rank>previous.rank))best=candidate
+        }
+        val result=mutableMapOf<String,Any?>("found" to (best!=null),"boundarySource" to "mobile_sam_outer_boundary",
+            "candidateCount" to prompts.size,"elapsedMs" to (System.nanoTime()-started)/1e6)
+        val selected=best
+        if(selected!=null) {
+            result["rimPoints"]=selected.rim.map {listOf(it.first,it.second)}
+            result["predictedIou"]=selected.predictedIou;result["foodCoverage"]=selected.foodCoverage
+            result["maskFraction"]=selected.maskFraction;result["solidity"]=selected.solidity
+            result["rimAssumption"]="top_down_outer_boundary_is_rim"
+        } else result["reason"]="no_valid_vessel_mask"
+        return result
     }
     @Synchronized fun close() { encoder?.close();decoder?.close();encoder=null;decoder=null;cacheEmbeddings=null;cacheKey=null }
 }

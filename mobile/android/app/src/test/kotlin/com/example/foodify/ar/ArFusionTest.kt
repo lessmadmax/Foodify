@@ -10,6 +10,22 @@ class ArFusionTest {
   val x=a.copy(frame=a.frame.copy(confidence=IntArray(16){if(it%2==0)200 else 0}))
   val y=b.copy(frame=b.frame.copy(confidence=IntArray(16){if(it%2==1)180 else 0}))
   val r=ArFusion.combine(x,listOf(x,y));assertTrue(r.frame.depth.all {it==500});assertEquals(2,r.sourceIds.size)
+  assertArrayEquals(IntArray(16){if(it%2==0)200 else 180},r.frame.confidence)
+ }
+ @Test fun unreliableCloserDepthCannotEraseReliableDepth() {
+  val a=observation("a");val b=observation("b",1100000000)
+  val bad=b.copy(frame=b.frame.copy(depth=IntArray(16){300},confidence=IntArray(16){20}))
+  val r=ArFusion.combine(a,listOf(a,bad))
+  assertArrayEquals(a.frame.depth,r.frame.depth);assertArrayEquals(a.frame.confidence,r.frame.confidence)
+  assertEquals(0,r.rejectedConflictPixels)
+ }
+ @Test fun lowConfidenceIsRemovedBeforePerFrameCellSelection() {
+  val a=observation("a");val b=observation("b",1100000000)
+  val dense=b.copy(frame=b.frame.copy(width=8,height=8,
+   depth=IntArray(64){if(it%2==0)300 else 500},confidence=IntArray(64){if(it%2==0)0 else 200}))
+  val result=ArFusion.combine(a,listOf(dense))
+  assertArrayEquals(IntArray(16){500},result.frame.depth)
+  assertArrayEquals(IntArray(16){200},result.frame.confidence)
  }
  @Test fun conflictingDepthIsHeldAndNoHolesInvented() {
   val a=observation("a");val b=observation("b",1100000000)

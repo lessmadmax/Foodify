@@ -66,6 +66,10 @@ class ArResearchBridge(private val activity:Activity,messenger:BinaryMessenger) 
                             segmenter.segment(photo(frame(input.getString("framePath"))),points)
                         }
                         "scale" -> scale(input)
+                        "segmentVessel" -> {
+                            val f=frame(input.getString("framePath"))
+                            segmenter.segmentVessel(photo(f),polygons(input.getJSONObject("foodRegion"),f))
+                        }
                         "save" -> save(input)
                         "records" -> refreshRecords().map { clean(it) }
                         "record" -> clean(readRecord(input.getString("id")))
@@ -75,7 +79,12 @@ class ArResearchBridge(private val activity:Activity,messenger:BinaryMessenger) 
                         else -> error("지원하지 않는 측정 요청입니다.")
                     }
                     activity.runOnUiThread { if(!closed)result.success(answer) }
-                } catch(e:Exception) {activity.runOnUiThread {if(!closed)result.error("AR_RESEARCH_FAILED",e.message ?: "측정 자료를 확인해 주세요.",null)}}
+                } catch(e:Exception) {
+                    val failureMessage=e.message
+                    if(failureMessage?.startsWith("그릇 기준면 측정 실패 [")==true)
+                        android.util.Log.w("FoodifyArVessel",failureMessage)
+                    activity.runOnUiThread {if(!closed)result.error("AR_RESEARCH_FAILED",e.message ?: "측정 자료를 확인해 주세요.",null)}
+                }
             }
         }
     }
@@ -192,19 +201,21 @@ class ArResearchBridge(private val activity:Activity,messenger:BinaryMessenger) 
         val food=polygons(input.getJSONObject("foodRegion"),f);val base=input.optJSONObject("baseRegion")?.let {polygons(it,f)} ?: emptyList()
         val reference=observation(f)
         val siblings=f.parentFile!!.listFiles().orEmpty().filter {it.isDirectory && it.name.matches(Regex("frame-[0-9]{2}"))}.sortedBy {it.name}.take(10)
-        val fused=runCatching {ArFusion.combine(reference,siblings.mapNotNull {runCatching {observation(it)}.getOrNull()}).frame}.getOrDefault(reference.frame)
+        val observations=siblings.mapNotNull {runCatching {observation(it)}.getOrNull()}
         val points=featurePoints(siblings,reference.pose)
         val vessel=input.optJSONObject("vesselReference")
-        if(vessel!=null && vessel.optBoolean("usable",false)) {
+        if(vessel!=null && vessel.optBoolean("usable",false) && vessel.optString("boundarySource")=="mobile_sam_outer_boundary") {
             val rim=vessel.optJSONArray("rimPoints")
             val coordinates=if(rim==null) emptyList() else (0 until rim.length()).map {i->
                 val p=rim.getJSONArray(i);Pair(p.getDouble(0),p.getDouble(1))}
-            val detection=ArVessel.Detection(vessel.optString("vesselType"),vessel.optString("confidence"),coordinates)
-            if(ArVessel.eligible(detection)) return ArVessel.scale(fused,food,detection,points)+mapOf("featurePointCount" to points.size)
+            val detection=ArVessel.Detection(vessel.optString("vesselType"),vessel.optString("confidence"),coordinates,"mobile_sam_outer_boundary")
+            if(ArVessel.eligible(detection)) return ArVesselSelector.scale(reference,observations,food,detection,points)+mapOf("featurePointCount" to points.size)
         }
+        val fused=runCatching {ArFusion.combine(reference,observations).frame}.getOrDefault(reference.frame)
         return ArVolume.scale(fused,food,base,points)+mapOf("featurePointCount" to points.size,
             "vesselReference" to mapOf("applied" to false,"vesselType" to (vessel?.optString("vesselType") ?: "unknown"),
-                "reason" to "vessel_not_available_or_uncertain","volumeValidated" to false))
+                "reason" to (vessel?.optString("reason","vessel_not_available_or_uncertain") ?: "vessel_not_available_or_uncertain"),
+                "boundarySource" to (vessel?.optString("boundarySource","unavailable") ?: "unavailable"),"volumeValidated" to false))
     }
     /**
      * ARCore feature points of the session frames, one per id (latest frame wins), in the reference camera's

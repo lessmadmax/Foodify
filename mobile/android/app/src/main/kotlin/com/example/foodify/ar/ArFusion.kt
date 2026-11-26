@@ -39,7 +39,9 @@ object ArFusion {
             require(f.width.toLong()*f.height<=1000000 && f.depth.size==f.width*f.height && f.confidence.size==f.depth.size)
             val mapping=Mapping(f.source,f.target);val perFrame=mutableMapOf<Int,Pair<Double,Int>>()
             for(y in 0 until f.height)for(x in 0 until f.width) {
-                val i=y*f.width+x;val z=f.depth[i].toDouble();if(z<=0)continue // confidence filter removed (demo)
+                // Filter before per-frame z-buffering: a closer low-confidence point must not
+                // replace a reliable point or veto it during cross-frame conflict checks.
+                val i=y*f.width+x;val z=f.depth[i].toDouble();if(z<=0 || f.confidence[i]<128)continue
                 val uv=mapping.image((x+.5)/f.width,(y+.5)/f.height)
                 if(uv.first !in 0.0..1.0 || uv.second !in 0.0..1.0)continue
                 val point=ArVolume.V((uv.first*f.imageWidth-f.cx)/f.fx*z,(uv.second*f.imageHeight-f.cy)/f.fy*z,z)

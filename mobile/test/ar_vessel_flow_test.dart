@@ -9,8 +9,10 @@ import 'package:foodify/features/ar_weight_screen.dart';
 class _VesselApi extends Api {
   int detections = 0;
   bool unavailable = false;
+  final requests = <String>[];
   @override
   Future<dynamic> request(String method, String path, {dynamic data}) async {
+    requests.add(path);
     if (path == '/ar/vessel') {
       detections++;
       if (unavailable) throw StateError('offline');
@@ -43,8 +45,32 @@ class _VesselApi extends Api {
 }
 
 void main() {
-  for (final unavailable in [false, true]) {
-    testWidgets('그릇 자동 연결·캐시·화면 비노출 unavailable=$unavailable', (tester) async {
+  testWidgets('기준면 실패 코드와 수치를 줄바꿈 그대로 표시', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: ArWeightScreen(foodName: '음식')),
+    );
+    const detail =
+        '그릇 기준면 측정 실패 [RIM_POINT_COUNT]\n'
+        '깊이 점 0개·테두리 0/24곳\n'
+        '현재 특징점 3개·2/24곳(최종 필요: 12개 이상·15곳 이상).';
+    final dynamic state = tester.state(find.byType(ArWeightScreen));
+    await state.run(() async {
+      throw PlatformException(code: 'AR_RESEARCH_FAILED', message: detail);
+    });
+    await tester.pumpAndSettle();
+    expect(find.text(detail), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+  for (final scenario in [
+    'success',
+    'offline',
+    'noBoundary',
+    'noHeight',
+    'notApplied',
+  ]) {
+    final unavailable = scenario == 'offline';
+    final noScale = unavailable || scenario == 'noBoundary';
+    testWidgets('접시 깊이 산술 경로·캐시·LLM 높이 대체 금지 $scenario', (tester) async {
       tester.view.physicalSize = const Size(1000, 2400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -65,6 +91,7 @@ void main() {
         }
       });
       final calls = <Map>[];
+      var segmentCalls = 0;
       final api = _VesselApi()..unavailable = unavailable;
       const ar = MethodChannel('foodify/ar');
       const research = MethodChannel('foodify/ar_research');
@@ -102,17 +129,33 @@ void main() {
             };
           case 'estimate':
             return {'volumeMl': null};
+          case 'segmentVessel':
+            segmentCalls++;
+            return {
+              'found': scenario != 'noBoundary',
+              'boundarySource': 'mobile_sam_outer_boundary',
+              'rimPoints': [
+                [.2, .2],
+                [.5, .1],
+                [.8, .2],
+                [.9, .5],
+                [.8, .8],
+                [.5, .9],
+                [.2, .8],
+                [.1, .5],
+              ],
+            };
           case 'scale':
             final input = Map.from(call.arguments as Map);
             calls.add(input);
             return {
               'areaCm2': 20.0,
-              'measuredHeightCm': 1.5,
+              'measuredHeightCm': scenario == 'noHeight' ? null : 1.5,
               'measuredHeightSource': 'DEPTH',
               'measuredHeightSamples': 30,
               'distanceMm': 308.0,
               'vesselReference': {
-                'applied': !unavailable,
+                'applied': scenario != 'notApplied',
                 'vesselType': 'flat_plate',
               },
             };
@@ -142,13 +185,58 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(api.detections, 1);
-      expect((calls.single['vesselReference'] as Map)['usable'], !unavailable);
+      expect(calls.length, noScale ? 0 : 1);
+      if (!noScale) {
+        expect(
+          (calls.single['vesselReference'] as Map)['boundarySource'],
+          'mobile_sam_outer_boundary',
+        );
+        expect(
+          (calls.single['vesselReference'] as Map)['rimPoints'],
+          hasLength(8),
+        );
+      }
       expect(find.textContaining('접시 영역 직접'), findsNothing);
       expect(find.textContaining('flat_plate'), findsNothing);
+      if (scenario == 'success') {
+        expect(state.height['heightCm'], 1.5);
+        expect(state.height['heightMethod'], 'DEPTH');
+        expect(api.requests.where((p) => p == '/ar/preview'), hasLength(1));
+      } else {
+        expect(state.height, isNull);
+        expect(api.requests, isNot(contains('/ar/preview')));
+        expect(state.heightError, isNotEmpty);
+        final reason = switch (scenario) {
+          'offline' => '그릇 종류',
+          'noBoundary' => '그릇 경계',
+          'noHeight' => '음식 표면',
+          _ => '바닥 위치',
+        };
+        expect(state.heightError, contains(reason));
+      }
       await tester.runAsync(() async => await state.estimate());
       await tester.pumpAndSettle();
       expect(api.detections, 1);
-      expect(calls.length, 2);
+      expect(calls.length, noScale ? 0 : 2);
+      expect(segmentCalls, unavailable ? 0 : 1);
+      if (!noScale) {
+        final changed = Map<String, dynamic>.from(
+          calls.first['foodRegion'] as Map,
+        );
+        changed['foodPolygons'] = [
+          [
+            [.41, .41],
+            [.59, .41],
+            [.59, .59],
+            [.41, .59],
+          ],
+        ];
+        state.foodRegion = changed;
+        await tester.runAsync(() async => await state.estimate());
+        await tester.pumpAndSettle();
+        expect(api.detections, 1);
+        expect(segmentCalls, 2);
+      }
       await tester.runAsync(() async {
         await state.capture();
         await state.addTap(const Offset(320, 240), const Size(640, 480));
@@ -156,6 +244,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(api.detections, 2);
+      expect(api.requests, isNot(contains('/ar/height')));
       expect(tester.takeException(), isNull);
     });
   }

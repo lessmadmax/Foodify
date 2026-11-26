@@ -24,9 +24,73 @@ class ArVesselTest {
         assertEquals(308.0,plate["distanceMm"] as Double,.01)
     }
     @Test fun missingRimDepthDoesNotUseTableAsBottom() {
-        val f=frame();assertThrows(IllegalArgumentException::class.java) {
+        val f=frame();val error=assertThrows(IllegalArgumentException::class.java) {
             ArVessel.scale(f.copy(confidence=IntArray(f.depth.size)),food,vessel)
         }
+        assertTrue(error.message!!.contains("[RIM_POINT_COUNT]"))
+        assertTrue(error.message!!.contains("깊이 점 0개"))
+        assertTrue(error.message!!.contains("최종 필요: 12개 이상·8구간 이상"))
+    }
+    @Test fun concentratedFeaturesExplainSpreadFailure() {
+        val f=frame();val (u,v)=rim.first()
+        val point=ArVolume.V((u*640-320)/600*300,(v*480-240)/600*300,300.0)
+        val error=assertThrows(IllegalArgumentException::class.java) {
+            ArVessel.scale(f.copy(confidence=IntArray(f.depth.size)),food,vessel,List(15){point})
+        }
+        assertTrue(error.message!!.contains("[RIM_POINT_SPREAD]"))
+        assertTrue(error.message!!.contains("특징점 15개·1/12구간"))
+    }
+    private fun edgeFeatures(outside:Boolean=false):List<ArVolume.V> = rim.indices.flatMap {i->
+        val a=rim[i];val b=rim[(i+1)%rim.size]
+        listOf(.4,.6).map {t->
+            val sign=if(outside)1.01 else .99
+            val u=.5+((a.first*(1-t)+b.first*t)-.5)*sign
+            val v=.5+((a.second*(1-t)+b.second*t)-.5)*sign
+            ArVolume.V((u*640-320)/600*300,(v*480-240)/600*300,300.0)
+        }
+    }
+    @Test fun pointsBetweenVerticesNowMeasureTheRim() {
+        val f=frame();val points=edgeFeatures()
+        // All points lie between vertices and outside the former 5.12px vertex circles.
+        assertTrue(points.all {p->rim.minOf {r->hypot((p.x/p.z*600+320)-r.first*640,(p.y/p.z*600+240)-r.second*480)}>5.12})
+        val r=ArVessel.scale(f.copy(confidence=IntArray(f.depth.size)),food,vessel,points)
+        assertEquals(330.0,r["distanceMm"] as Double,.01)
+        val ref=r["vesselReference"] as Map<*,*>
+        assertEquals("inner_perimeter_band_v1",ref["rimSampling"])
+        assertEquals(12,ref["rimSupportedSectors"])
+        assertEquals(12,ref["rimInlierSectors"])
+    }
+    @Test fun pointsOutsideVesselAreNotUsedAsRim() {
+        val f=frame()
+        val error=assertThrows(IllegalArgumentException::class.java) {
+            ArVessel.scale(f.copy(confidence=IntArray(f.depth.size)),food,vessel,edgeFeatures(outside=true))
+        }
+        assertTrue(error.message!!.contains("[RIM_POINT_COUNT]"))
+        assertTrue(error.message!!.contains("현재 특징점 0개"))
+    }
+    @Test fun outliersCannotSupplyMissingPlaneSectors() {
+        val f=frame();val points=edgeFeatures()
+        val supported=points.take(14)+points.take(6)
+        val outliers=listOf(14,16,18,20).map {i->points[i]*1.1}
+        val error=assertThrows(IllegalArgumentException::class.java) {
+            ArVessel.scale(f.copy(confidence=IntArray(f.depth.size)),food,vessel,supported+outliers)
+        }
+        assertTrue(error.message!!.contains("[RIM_PLANE_SPREAD]"))
+    }
+    @Test fun trackingFailureIsDistinctFromMissingPoints() {
+        val error=assertThrows(IllegalArgumentException::class.java) {ArVessel.scale(frame().copy(tracking=false),food,vessel)}
+        assertTrue(error.message!!.contains("[AR_TRACKING]"))
+    }
+    @Test fun tiltedPlaneExplainsMeasuredQualityFailure() {
+        val f=frame()
+        val depths=IntArray(f.depth.size) {i->
+            val u=(i%f.width+.5)/f.width
+            (300/(1-tan(Math.toRadians(15.0))*(u*640-320)/600)).roundToInt()
+        }
+        val error=assertThrows(IllegalArgumentException::class.java) {ArVessel.scale(f.copy(depth=depths),food,vessel)}
+        assertTrue(error.message!!.contains("[RIM_PLANE_QUALITY]"))
+        assertTrue(error.message!!.contains("기준면 기울기"))
+        assertTrue(error.message!!.contains("허용 10° 이하"))
     }
     @Test fun missingFoodDepthDoesNotInventMeasuredHeight() {
         val r=ArVessel.scale(frame(0),food,vessel)
@@ -35,7 +99,8 @@ class ArVesselTest {
     }
     @Test fun foodOutsideDetectedVesselIsRejected() {
         val wrong=listOf(listOf(Pair(.01,.01),Pair(.1,.01),Pair(.1,.1),Pair(.01,.1)))
-        assertThrows(IllegalArgumentException::class.java) {ArVessel.scale(frame(),wrong,vessel)}
+        val error=assertThrows(IllegalArgumentException::class.java) {ArVessel.scale(frame(),wrong,vessel)}
+        assertTrue(error.message!!.contains("[FOOD_OUTSIDE_RIM]"))
     }
     @Test fun lowConfidenceAndCrossedRimAreRejected() {
         assertFalse(ArVessel.eligible(vessel.copy(confidence="low")))
