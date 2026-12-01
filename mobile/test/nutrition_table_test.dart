@@ -29,7 +29,7 @@ class AnalysisApi extends Api {
 }
 
 void main() {
-  testWidgets('영양 표는 4행 2열이며 미상과 0을 구분한다', (tester) async {
+  testWidgets('영양 표는 4행(이름·값)이며 미상과 0을 구분한다', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
@@ -39,9 +39,10 @@ void main() {
         ),
       ),
     );
-    final table = tester.widget<Table>(find.byType(Table));
-    expect(table.children.length, 4);
-    expect(table.children.every((row) => row.children.length == 2), isTrue);
+    for (final label in ['칼로리', '탄수화물', '단백질', '지방']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text('100.0 kcal'), findsOneWidget);
     expect(find.text('0.0 g'), findsOneWidget);
     expect(find.text('계산 대기'), findsOneWidget);
   });

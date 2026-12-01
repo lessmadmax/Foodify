@@ -96,29 +96,6 @@ class FoodClassifierBridge(private val activity: Activity, messenger: BinaryMess
             }
         }
     }
-    fun evaluateBatch() {
-        if (activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0 || !busy.compareAndSet(false, true)) return
-        worker.execute {
-            val directory = File(activity.filesDir, "evaluation50")
-            val output = File(directory, "classifier-results.json")
-            val records = mutableListOf<Map<String, Any>>()
-            try {
-                initialize()
-                val entries = JsonParser.parseString(File(directory, "manifest.json").readText()).asJsonArray
-                require(entries.size() in 1..50)
-                for (entry in entries) {
-                    val name = entry.asJsonObject["file"].asString
-                    require(Regex("foodify-fifty-[0-9]{2}\\.jpg").matches(name))
-                    val start = android.os.SystemClock.elapsedRealtime()
-                    val prediction = classify(0, File(directory, name).path)
-                    records.add(mapOf("file" to name, "prediction" to prediction, "elapsedMs" to android.os.SystemClock.elapsedRealtime()-start))
-                    output.writeText(com.google.gson.Gson().toJson(mapOf("records" to records, "complete" to false)))
-                }
-                output.writeText(com.google.gson.Gson().toJson(mapOf("records" to records, "complete" to true)))
-            } catch (e: Exception) { output.writeText(com.google.gson.Gson().toJson(mapOf("records" to records, "error" to (e.message ?: "Evaluation failed"), "complete" to false))) }
-            finally { busy.set(false) }
-        }
-    }
     fun dispose() {
         if (disposed) return
         disposed = true; channel.setMethodCallHandler(null)

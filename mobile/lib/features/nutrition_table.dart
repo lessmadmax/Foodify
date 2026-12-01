@@ -15,35 +15,45 @@ class NutritionTable extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Table(
-      columnWidths: const {0: FlexColumnWidth(), 1: FlexColumnWidth()},
-      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-      border: TableBorder.all(color: colors.outlineVariant),
-      children: [
-        for (final (key, label, unit) in nutrients)
-          TableRow(
-            children: [
-              Container(
-                color: colors.primaryContainer,
-                padding: const EdgeInsets.all(12),
-                child: Text(
-                  label,
-                  style: TextStyle(color: colors.onPrimaryContainer),
-                ),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          for (final (index, (key, label, unit)) in nutrients.indexed) ...[
+            if (index > 0) const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                  Text(
+                    values[key] is num
+                        ? '${(values[key] as num).toStringAsFixed(1)} $unit'
+                        : '계산 대기',
+                    textAlign: TextAlign.end,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: values[key] is num
+                          ? colors.onSurface
+                          : colors.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
               ),
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(
-                  values[key] is num
-                      ? '${(values[key] as num).toStringAsFixed(1)} $unit'
-                      : '계산 대기',
-                  textAlign: TextAlign.end,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ),
-      ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

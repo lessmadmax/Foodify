@@ -1,4 +1,3 @@
-import 'ar_research_screen.dart';
 import 'ar_weight_screen.dart';
 import '../core/food_classifier.dart';
 import 'dart:async';
@@ -9,23 +8,27 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api.dart';
+import '../core/theme.dart';
 import '../core/pending_upload.dart';
 import '../core/ar_capabilities.dart';
 import '../core/meal_review.dart';
 import 'nutrition_table.dart';
 import 'ai_consent.dart';
 import 'chat_screen.dart';
-import 'local_model_screen.dart';
 import 'food_region_screen.dart';
+import 'vessel_screen.dart';
 
 String date(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
 /// Height source of an AREA_HEIGHT measurement (older records have no heightMethod and used AI).
-String measuredHeightName(Map measurement) => switch (measurement['heightMethod']) {
-  'DEPTH' => '깊이 측정 높이',
-  'FEATURE_POINTS' => '특징점 측정 높이',
-  _ => 'AI 평균 높이',
-};
+String measuredHeightName(Map measurement) =>
+    switch (measurement['heightMethod']) {
+      'DEPTH' => '깊이 측정 높이',
+      'FEATURE_POINTS' => '특징점 측정 높이',
+      'MULTIVIEW' => '다중 사진 복원 높이',
+      _ => 'AI 평균 높이',
+    };
 
 String foodDisplayName(Map item) {
   final name = item['name'];
@@ -143,14 +146,6 @@ class _LoginState extends ConsumerState<LoginScreen> {
       TextButton(
         onPressed: busy ? null : () => setState(() => signup = !signup),
         child: Text(signup ? '로그인으로 돌아가기' : '처음이라면 회원 가입'),
-      ),
-      OutlinedButton.icon(
-        onPressed: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const ArResearchScreen()),
-        ),
-        icon: const Icon(Icons.straighten),
-        label: const Text('AR 중량 측정 · 오프라인'),
       ),
     ]),
   );
@@ -448,7 +443,7 @@ class _HomeState extends ConsumerState<HomeScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Foodify · 식단 기록'),
+      title: const Text('Foodify'),
       actions: [
         IconButton(
           onPressed: busy
@@ -489,6 +484,7 @@ class _HomeState extends ConsumerState<HomeScreen> {
       onRefresh: load,
       child: body([
         SegmentedButton<int>(
+          showSelectedIcon: false,
           segments: const [
             ButtonSegment(value: 1, label: Text('오늘')),
             ButtonSegment(value: 7, label: Text('최근 7일')),
@@ -500,95 +496,240 @@ class _HomeState extends ConsumerState<HomeScreen> {
           },
         ),
         gap(),
-        if (error != null) Text(error!),
-        if (summary != null)
+        if (error != null)
+          Text(error!, style: const TextStyle(color: FoodifyColors.bad)),
+        if (summary != null) SummaryCard(summary: summary!, days: days),
+        Card(
+          child: ListTile(
+            leading: const CircleAvatar(
+              backgroundColor: FoodifyColors.greenSoft,
+              foregroundColor: FoodifyColors.green,
+              child: Icon(Icons.chat_bubble_outline),
+            ),
+            title: const Text('식단 피드백 챗봇'),
+            subtitle: const Text('기록한 식단을 바탕으로 물어보세요'),
+            trailing: const Icon(Icons.chevron_right),
+            enabled: !busy,
+            onTap: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const ChatScreen())),
+          ),
+        ),
+        for (final p in pending)
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('영양 합계', style: Theme.of(context).textTheme.titleLarge),
-                  gap(),
-                  NutritionTable(values: summary!['totals']),
-                  Text(
-                    '완료 ${summary!['completedMeals']}건 · 미완료 ${summary!['incompleteMeals']}건',
-                  ),
-                  const Text('기록된 완료 식단의 합계입니다.'),
-                ],
+            child: ListTile(
+              leading: const Icon(Icons.cloud_upload_outlined),
+              title: const Text('전송 대기 중인 촬영'),
+              subtitle: const Text('연결되면 다시 보내 주세요'),
+              trailing: IconButton(
+                icon: const Icon(Icons.refresh),
+                onPressed: busy
+                    ? null
+                    : () => run(() async {
+                        if (!await ensureAiConsent(
+                          context,
+                          ref.read(apiProvider),
+                        )) {
+                          return;
+                        }
+                        await ref
+                            .read(apiProvider)
+                            .upload(
+                              p.paths,
+                              p.key,
+                              p.eatenAt,
+                              captureInfo: p.captureInfo,
+                            );
+                        await p.remove();
+                        await load();
+                      }),
               ),
             ),
           ),
-        gap(),
-        FilledButton.tonal(
-          onPressed: busy
-              ? null
-              : () => Navigator.of(
-                  context,
-                ).push(MaterialPageRoute(builder: (_) => const ChatScreen())),
-          child: const Text('식단 피드백 챗봇'),
-        ),
-        OutlinedButton.icon(
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const ArResearchScreen()),
-          ),
-          icon: const Icon(Icons.straighten),
-          label: const Text('AR 중량 측정 · 실측 기록'),
-        ),
-        for (final p in pending)
-          ListTile(
-            title: const Text('전송 대기 중인 촬영'),
-            trailing: IconButton(
-              icon: const Icon(Icons.refresh),
-              onPressed: busy
-                  ? null
-                  : () => run(() async {
-                      if (!await ensureAiConsent(
-                        context,
-                        ref.read(apiProvider),
-                      )) {
-                        return;
-                      }
-                      await ref
-                          .read(apiProvider)
-                          .upload(
-                            p.paths,
-                            p.key,
-                            p.eatenAt,
-                            captureInfo: p.captureInfo,
-                          );
-                      await p.remove();
-                      await load();
-                    }),
-            ),
-          ),
-        gap(),
-        Text('최근 식단', style: Theme.of(context).textTheme.titleLarge),
+        const SectionTitle('최근 식단'),
         if (meals.isEmpty)
           const Padding(
             padding: EdgeInsets.all(24),
-            child: Text('첫 식사를 촬영해 기록해 보세요.'),
+            child: Text('첫 식사를 촬영해 기록해 보세요.', textAlign: TextAlign.center),
           ),
         for (final m in meals)
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.restaurant),
-              title: Text(
-                mealDisplayName(m['items'] as List),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                '${date(DateTime.fromMillisecondsSinceEpoch(m['eaten_at']))} · ${stateLabel(m['status'])}',
-              ),
-              onTap: () => context.push('/meal/${m['id']}').then((_) => load()),
-            ),
+          MealRow(
+            meal: m,
+            onTap: () => context.push('/meal/${m['id']}').then((_) => load()),
           ),
         const SizedBox(height: 90),
       ]),
     ),
   );
+}
+
+/// Period totals: big calorie number with goal progress, then the three macros.
+class SummaryCard extends StatelessWidget {
+  const SummaryCard({super.key, required this.summary, required this.days});
+  final Map<String, dynamic> summary;
+  final int days;
+
+  @override
+  Widget build(BuildContext context) {
+    final totals = Map<String, dynamic>.from(summary['totals'] as Map? ?? {});
+    final comparison = Map<String, dynamic>.from(
+      summary['comparison'] as Map? ?? {},
+    );
+    num? value(String k) => totals[k] is num ? totals[k] as num : null;
+    num? target(String k) => (comparison[k] as Map?)?['target'] is num
+        ? comparison[k]['target'] as num
+        : null;
+    final kcal = value('kcal') ?? 0;
+    final kcalTarget = target('kcal');
+    final text = Theme.of(context).textTheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(days == 1 ? '오늘 섭취' : '최근 $days일 섭취', style: text.bodySmall),
+            const SizedBox(height: 4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  kcal.toStringAsFixed(0),
+                  style: text.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  kcalTarget == null
+                      ? 'kcal'
+                      : '/ ${kcalTarget.toStringAsFixed(0)} kcal',
+                  style: text.bodyMedium?.copyWith(color: FoodifyColors.muted),
+                ),
+              ],
+            ),
+            if (kcalTarget != null && kcalTarget > 0) ...[
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: LinearProgressIndicator(
+                  value: (kcal / kcalTarget).clamp(0, 1).toDouble(),
+                  minHeight: 8,
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                for (final (key, label) in const [
+                  ('carbs', '탄수화물'),
+                  ('protein', '단백질'),
+                  ('fat', '지방'),
+                ])
+                  Expanded(
+                    child: _Macro(
+                      label: label,
+                      value: value(key),
+                      target: target(key),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '완료 ${summary['completedMeals']}건 · 미완료 ${summary['incompleteMeals']}건 · 완료된 식단만 합산',
+              style: text.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Macro extends StatelessWidget {
+  const _Macro({required this.label, this.value, this.target});
+  final String label;
+  final num? value, target;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(right: 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: Theme.of(context).textTheme.bodySmall),
+        Text(
+          value == null ? '-' : '${value!.toStringAsFixed(0)} g',
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+        ),
+        if (target != null && target! > 0) ...[
+          const SizedBox(height: 4),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(99),
+            child: LinearProgressIndicator(
+              value: ((value ?? 0) / target!).clamp(0, 1).toDouble(),
+              minHeight: 4,
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
+}
+
+/// One recent meal: food names, date, status pill and calories when known.
+class MealRow extends StatelessWidget {
+  const MealRow({super.key, required this.meal, required this.onTap});
+  final Map meal;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final items = (meal['items'] as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    final kcal = mealNutritionTotals(items)['kcal'];
+    final status = meal['status'];
+    final tone = switch (status) {
+      'COMPLETE' => PillTone.ok,
+      'QUEUED' || 'RUNNING' => PillTone.neutral,
+      _ => PillTone.warn,
+    };
+    return Card(
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        leading: const CircleAvatar(
+          backgroundColor: FoodifyColors.ground,
+          foregroundColor: FoodifyColors.green,
+          child: Icon(Icons.restaurant),
+        ),
+        title: Text(
+          mealDisplayName(meal['items'] as List),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(date(DateTime.fromMillisecondsSinceEpoch(meal['eaten_at']))),
+              StatusPill(stateLabel(status), tone: tone),
+            ],
+          ),
+        ),
+        trailing: kcal is num
+            ? Text(
+                '${kcal.toStringAsFixed(0)} kcal',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              )
+            : const Icon(Icons.chevron_right),
+        onTap: onTap,
+      ),
+    );
+  }
 }
 
 class SettingsScreen extends StatelessWidget {
@@ -606,52 +747,13 @@ class SettingsScreen extends StatelessWidget {
             context,
           ).push(MaterialPageRoute(builder: (_) => const AiConsentScreen())),
         ),
-        ExpansionTile(
-          title: const Text('개발자 메뉴'),
-          leading: const Icon(Icons.developer_mode),
-          children: [
-            ListTile(
-              title: const Text('기기 내 음식 분석 · Gemma'),
-              subtitle: const Text('모델 불러오기 · 사진 분석 · 실행 시간 확인'),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const LocalModelScreen()),
-              ),
-            ),
-            ListTile(
-              title: const Text('AR 지원 확인'),
-              onTap: () async {
-                final result = await ArCapabilities.check();
-                if (context.mounted) {
-                  showDialog<void>(
-                    context: context,
-                    builder: (c) => AlertDialog(
-                      title: const Text('AR 지원 정보'),
-                      content: Text(
-                        '${result['device'] ?? ''}\nARCore: ${result['arCore']}\n깊이: ${result['depth'] ?? '확인 필요'}',
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(c),
-                          child: const Text('닫기'),
-                        ),
-                      ],
-                    ),
-                  );
-                }
-              },
-            ),
-            ListTile(
-              title: const Text('AR 깊이 진단 · 실험'),
-              subtitle: const Text('개발용 깊이·신뢰도 확인 및 로컬 데이터 저장'),
-              onTap: () async {
-                try {
-                  await ArCapabilities.openDiagnostics();
-                } catch (e) {
-                  if (context.mounted) notify(context, e);
-                }
-              },
-            ),
-          ],
+        ListTile(
+          leading: const Icon(Icons.rice_bowl_outlined),
+          title: const Text('내 그릇'),
+          subtitle: const Text('빈 그릇을 한 번 촬영해 깊이를 저장 · AR 중량 계산에 사용'),
+          onTap: () => Navigator.of(
+            context,
+          ).push(MaterialPageRoute(builder: (_) => const VesselListScreen())),
         ),
       ],
     ),
@@ -1293,7 +1395,7 @@ class _MealState extends ConsumerState<MealScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('음식 분석 결과'),
+      title: const Text('식단 결과'),
       actions: [
         IconButton(
           onPressed: () => context.go('/home'),
@@ -1351,15 +1453,23 @@ class _MealState extends ConsumerState<MealScreen> with WidgetsBindingObserver {
                 ),
               ),
               gap(),
-              Text(
-                stateLabel(meal!['status']),
-                style: Theme.of(context).textTheme.titleLarge,
+              Row(
+                children: [
+                  StatusPill(
+                    stateLabel(meal!['status']),
+                    tone: meal!['status'] == 'COMPLETE'
+                        ? PillTone.ok
+                        : PillTone.warn,
+                  ),
+                ],
               ),
-              gap(),
-              const Text(
+              const SizedBox(height: 8),
+              Text(
                 '식전 제공량 기준 추정치입니다. 중량과 영양정보가 확인되면 자동으로 합계에 반영됩니다. 실제 먹은 양과 다르면 수정할 수 있습니다.',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
               Text(
+                style: Theme.of(context).textTheme.bodySmall,
                 meal!['capture_info']?['method'] == 'ar_assisted_photo'
                     ? '분석 방식: AR 깊이 요약을 보조 근거로 사용한 AI 추정 · 부피/밀도 실측 전'
                     : meal!['capture_info']?['method'] == 'gallery_photos'
@@ -1381,8 +1491,7 @@ class _MealState extends ConsumerState<MealScreen> with WidgetsBindingObserver {
                       as List)
                 if (a['error_code'] != null)
                   Text(analysisHint(a['error_code'])),
-              gap(),
-              Text('음식별 영양정보', style: Theme.of(context).textTheme.titleLarge),
+              const SectionTitle('음식별 영양정보'),
               for (var i = 0; i < items.length; i++)
                 Card(
                   child: Padding(
@@ -1394,7 +1503,15 @@ class _MealState extends ConsumerState<MealScreen> with WidgetsBindingObserver {
                           foodDisplayName(items[i]),
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
-                        Text(weightLabel(items[i])),
+                        const SizedBox(height: 2),
+                        Text(
+                          weightLabel(items[i]),
+                          style: const TextStyle(
+                            color: FoodifyColors.green,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
                         if (items[i]['weightMeasurement'] is Map &&
                             items[i]['weightMeasurement']['method'] ==
                                 'AREA_HEIGHT')
@@ -1415,12 +1532,13 @@ class _MealState extends ConsumerState<MealScreen> with WidgetsBindingObserver {
                             '${items[i]['weightMeasurement']['qualityHold'] == true ? ' · 깊이 품질 확인 필요' : ''}',
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
+                        const SizedBox(height: 10),
                         OutlinedButton.icon(
                           onPressed: busy ? null : () => measureWithAr(i),
                           icon: const Icon(Icons.view_in_ar),
                           label: const Text('AR로 중량 측정'),
                         ),
-                        gap(),
+                        const SizedBox(height: 4),
                         ExpansionTile(
                           title: const Text('섭취 정보 직접 수정'),
                           children: [
@@ -1533,6 +1651,7 @@ class _MealState extends ConsumerState<MealScreen> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+              const SizedBox(height: 8),
               OutlinedButton(
                 onPressed: busy
                     ? null
@@ -1547,6 +1666,7 @@ class _MealState extends ConsumerState<MealScreen> with WidgetsBindingObserver {
                       }),
                 child: const Text('음식 추가'),
               ),
+              const SizedBox(height: 8),
               FilledButton(
                 onPressed: busy ? null : saveMeal,
                 child: Text(saving ? '저장 및 영양 재계산 중…' : '수정 저장 · 영양 재계산'),

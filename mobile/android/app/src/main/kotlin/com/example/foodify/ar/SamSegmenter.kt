@@ -3,7 +3,6 @@ package com.example.foodify.ar
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import org.json.JSONObject
@@ -17,7 +16,7 @@ import java.security.MessageDigest
  * runs the decoder. Models ship in assets/mobilesam and are copied once to app storage, checked by SHA-256.
  * S23 timing (2026-11-10): encoder ~0.93 s, decoder ~0.05 s, 4 threads.
  */
-class SamSegmenter(private val activity:Activity) {
+class SamSegmenter(private val activity:android.content.Context) {
     private val env=OrtEnvironment.getEnvironment()
     private var encoder:OrtSession?=null
     private var decoder:OrtSession?=null
@@ -113,14 +112,20 @@ class SamSegmenter(private val activity:Activity) {
         val started=System.nanoTime();val (_,w,h)=encode(photo,sessions().first)
         val prompts=VesselGeometry.prompts(food)
         var best:VesselGeometry.Candidate?=null
+        val rejected=mutableListOf<String>()
         for(points in prompts) {
             val (mask,score)=mask(photo,points)
-            val candidate=VesselGeometry.candidate(mask,w,h,food,score)
+            val (candidate,reason)=VesselGeometry.evaluate(mask,w,h,food,score)
+            if(candidate==null)rejected.add(reason)
             val previous=best
             if(candidate!=null && (previous==null||candidate.rank>previous.rank))best=candidate
         }
+        // Per-check counts plus one example detail each, for the failure message.
+        val byCode=rejected.groupBy {it.substringBefore(':')}
         val result=mutableMapOf<String,Any?>("found" to (best!=null),"boundarySource" to "mobile_sam_outer_boundary",
-            "candidateCount" to prompts.size,"elapsedMs" to (System.nanoTime()-started)/1e6)
+            "candidateCount" to prompts.size,"elapsedMs" to (System.nanoTime()-started)/1e6,
+            "rejectedCount" to rejected.size,
+            "rejections" to byCode.entries.sortedByDescending {it.value.size}.map {"${it.value.size}개 ${it.value.first()}"})
         val selected=best
         if(selected!=null) {
             result["rimPoints"]=selected.rim.map {listOf(it.first,it.second)}

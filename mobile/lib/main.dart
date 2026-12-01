@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'core/theme.dart';
 import 'features/screens.dart';
 
 void main() {
@@ -30,24 +31,7 @@ class FoodifyApp extends StatelessWidget {
       title: 'Foodify',
       debugShowCheckedModeBanner: false,
       routerConfig: router,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xff238653),
-          primary: const Color(0xff197344),
-          secondary: const Color(0xff39865a),
-          primaryContainer: const Color(0xffd9f2df),
-          surface: const Color(0xfff6fbf7),
-        ),
-        scaffoldBackgroundColor: const Color(0xfff6fbf7),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xff197344),
-          foregroundColor: Colors.white,
-        ),
-        inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
-        ),
-      ),
+      theme: buildFoodifyTheme(),
     );
   }
 }

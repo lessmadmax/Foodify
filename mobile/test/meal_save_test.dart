@@ -197,7 +197,9 @@ void main() {
     await mountMeal(tester, api);
     expect(
       api.foodRequests,
-      contains('/foods/kinds?foodId=${Uri.encodeQueryComponent('category:아몬드')}'),
+      contains(
+        '/foods/kinds?foodId=${Uri.encodeQueryComponent('category:아몬드')}',
+      ),
     );
     expect(find.textContaining('종류가 다르면 골라 주세요'), findsOneWidget);
     expect(find.text('견과9'), findsNothing);

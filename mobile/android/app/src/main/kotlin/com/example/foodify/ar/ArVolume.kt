@@ -257,8 +257,9 @@ object ArVolume {
         val p=input.distinct().sortedWith(compareBy({ it.first },{ it.second }))
         if(p.size<3) return p
         fun cross(o:Pair<Double,Double>,a:Pair<Double,Double>,b:Pair<Double,Double>)=(a.first-o.first)*(b.second-o.second)-(a.second-o.second)*(b.first-o.first)
-        val lower=ArrayList<Pair<Double,Double>>();for(q in p) {while(lower.size>=2 && cross(lower[lower.size-2],lower.last(),q)<=0) lower.removeAt(lower.size-1);lower.add(q)}
-        val upper=ArrayList<Pair<Double,Double>>();for(q in p.reversed()) {while(upper.size>=2 && cross(upper[upper.size-2],upper.last(),q)<=0) upper.removeAt(upper.size-1);upper.add(q)}
+        // Tolerance removes collinear pixel-grid corners left by normalized-coordinate float residue.
+        val lower=ArrayList<Pair<Double,Double>>();for(q in p) {while(lower.size>=2 && cross(lower[lower.size-2],lower.last(),q)<=1e-12) lower.removeAt(lower.size-1);lower.add(q)}
+        val upper=ArrayList<Pair<Double,Double>>();for(q in p.reversed()) {while(upper.size>=2 && cross(upper[upper.size-2],upper.last(),q)<=1e-12) upper.removeAt(upper.size-1);upper.add(q)}
         val hull=lower.dropLast(1)+upper.dropLast(1)
         // Keep within the polygon limit used by validate().
         return if(hull.size<=200) hull else List(200) { hull[it*hull.size/200] }

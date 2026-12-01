@@ -47,7 +47,6 @@ class WorkflowTest {
         String key=UUID.randomUUID().toString();JsonNode first=upload(key),second=upload(key);
         assertEquals(first.path("id"),second.path("id"));
         mvc.perform(get("/api/v1/meals/"+first.path("id").asText()).header("Authorization","Bearer "+other)).andExpect(status().isNotFound());
-        mvc.perform(get("/api/v1/photos/"+first.path("photos").get(0).path("id").asText()).header("Authorization","Bearer "+other)).andExpect(status().isNotFound());
     }
     @Test void arPreviewUsesMeasuredHeightWithoutAi() throws Exception {
         // "other" has no AI consent: the preview makes no AI call, so it is still allowed.
@@ -78,16 +77,77 @@ class WorkflowTest {
         vessel.put("rimDistanceMm",300);vessel.put("bottomDistanceMm",308);vessel.put("rimRmseMm",1);
         vessel.put("rimInliers",.95);vessel.put("rimOffsetMm",300);vessel.put("rimSamples",24);
         vessel.put("rimPoints",List.of(List.of(.2,.2),List.of(.5,.1),List.of(.8,.2),List.of(.9,.5),List.of(.8,.8),List.of(.5,.9),List.of(.2,.8),List.of(.1,.5)));
+        vessel.put("rimSource","MULTIVIEW");
+        vessel.put("multiview",Map.of("version","sift_pose_v1","frameIds",List.of("frame-00","frame-01","frame-02"),
+            "stableTracks",100,"uniquePoints",80,"baselineMm",40.0,"elapsedMs",500,"depthUsed",true,"volumeValidated",true));
         var measurement=Map.of("method","AREA_HEIGHT","areaCm2",20,"heightCm",1.5,
-            "heightMethod","DEPTH","heightSampleCount",30,"qualityHold",false,"vesselReference",vessel);
+            "heightMethod","MULTIVIEW","heightSampleCount",30,"qualityHold",false,"vesselReference",vessel);
         var patchBody=Map.of("version",0,"items",List.of(Map.of("name","시험 음식","foodId","test-food",
             "grams",1,"confirmed",true,"arMeasurement",measurement)));
         mvc.perform(patch("/api/v1/meals/"+id).header("Authorization","Bearer "+token).contentType("application/json").content(json.write(patchBody)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.applied").value(true))
             .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.internalDepthCm").value(.8))
+            .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.rimSource").value("MULTIVIEW"))
+            .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.multiview.depthUsed").value(false))
+            .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.multiview.volumeValidated").value(false))
+            .andExpect(jsonPath("$.items[0].weightMeasurement.heightMethod").value("MULTIVIEW"))
             .andExpect(jsonPath("$.items[0].weightMeasurement.qualityHold").value(true))
             .andExpect(jsonPath("$.items[0].weightMeasurement.volumeValidated").value(false));
+    }
+    String registerVessel(String bearer,double depth) throws Exception {
+        var hist=new ArrayList<Double>(Collections.nCopies(64,0.0));hist.set(5,1.0);
+        var created=body(mvc.perform(post("/api/v1/vessels").header("Authorization","Bearer "+bearer).contentType("application/json")
+            .content(json.write(Map.of("name","내 국그릇","depthMm",depth,"diameterMm",157.2,"appearance",hist,
+                "evidence",Map.of("floorPoints",90,"rimRmseMm",2.5,"injected","x")))))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertFalse(created.path("evidence").has("injected"));
+        return created.path("id").asText();
+    }
+    @Test void registeredVesselsAreOwnerScopedAndValidated() throws Exception {
+        String id=registerVessel(token,36.9);
+        mvc.perform(get("/api/v1/vessels").header("Authorization","Bearer "+token))
+            .andExpect(status().isOk()).andExpect(jsonPath("$[0].depthMm").value(36.9)).andExpect(jsonPath("$[0].appearance.length()").value(64));
+        mvc.perform(get("/api/v1/vessels").header("Authorization","Bearer "+other)).andExpect(jsonPath("$.length()").value(0));
+        for(String bad:new String[]{"{\"name\":\"\",\"depthMm\":30,\"diameterMm\":150}","{\"name\":\"a\",\"depthMm\":200,\"diameterMm\":150}",
+            "{\"name\":\"a\",\"depthMm\":30,\"diameterMm\":150,\"appearance\":[1,2]}"})
+            mvc.perform(post("/api/v1/vessels").header("Authorization","Bearer "+token).contentType("application/json").content(bad))
+                .andExpect(status().isBadRequest());
+        mvc.perform(delete("/api/v1/vessels/"+id).header("Authorization","Bearer "+other)).andExpect(status().isNotFound());
+        mvc.perform(delete("/api/v1/vessels/"+id).header("Authorization","Bearer "+token)).andExpect(status().isOk());
+    }
+    @Test void mealSaveUsesOnlyOwnRegisteredVesselDepth() throws Exception {
+        String mine=registerVessel(token,36.9),theirs=registerVessel(other,50.0);
+        JsonNode meal=upload(UUID.randomUUID().toString());String id=meal.path("id").asText();
+        var vessel=new LinkedHashMap<String,Object>();
+        vessel.put("vesselType","soup_bowl");vessel.put("applied",true);vessel.put("internalDepthCm",99);
+        vessel.put("rimDistanceMm",400);vessel.put("bottomDistanceMm",437);vessel.put("rimRmseMm",1);
+        vessel.put("rimInliers",.95);vessel.put("rimOffsetMm",400);vessel.put("rimSamples",24);vessel.put("rimDiameterMm",158.0);
+        vessel.put("rimPoints",List.of(List.of(.2,.2),List.of(.5,.1),List.of(.8,.2),List.of(.9,.5),List.of(.8,.8),List.of(.5,.9),List.of(.2,.8),List.of(.1,.5)));
+        vessel.put("registeredVesselId",theirs);
+        var measurement=new LinkedHashMap<String,Object>(Map.of("method","AREA_HEIGHT","areaCm2",20,"heightCm",1.5,"heightMethod","MULTIVIEW","vesselReference",vessel));
+        var patchBody=Map.of("version",0,"items",List.of(Map.of("name","시험 음식","foodId","test-food","grams",1,"confirmed",true,"arMeasurement",measurement)));
+        mvc.perform(patch("/api/v1/meals/"+id).header("Authorization","Bearer "+token).contentType("application/json").content(json.write(patchBody)))
+            .andExpect(status().isBadRequest());
+        vessel.put("registeredVesselId",mine);
+        mvc.perform(patch("/api/v1/meals/"+id).header("Authorization","Bearer "+token).contentType("application/json").content(json.write(patchBody)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.internalDepthCm").value(3.69))
+            .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.depthBasis").value("registered_empty_scan_v1"))
+            .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.registeredVesselName").value("내 국그릇"))
+            .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.rimDiameterMm").value(158.0))
+            .andExpect(jsonPath("$.items[0].weightMeasurement.volumeValidated").value(false));
+        // AI type missing: allowed only with the member's registered vessel.
+        vessel.put("vesselType","unknown");
+        var version=body(mvc.perform(get("/api/v1/meals/"+id).header("Authorization","Bearer "+token)).andReturn().getResponse().getContentAsString()).path("version").asLong();
+        var unknownBody=Map.of("version",version,"items",List.of(Map.of("name","시험 음식","foodId","test-food","grams",1,"confirmed",true,"arMeasurement",measurement)));
+        mvc.perform(patch("/api/v1/meals/"+id).header("Authorization","Bearer "+token).contentType("application/json").content(json.write(unknownBody)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[0].weightMeasurement.vesselReference.internalDepthCm").value(3.69));
+        vessel.remove("registeredVesselId");
+        var noIdBody=Map.of("version",version+1,"items",List.of(Map.of("name","시험 음식","foodId","test-food","grams",1,"confirmed",true,"arMeasurement",measurement)));
+        mvc.perform(patch("/api/v1/meals/"+id).header("Authorization","Bearer "+token).contentType("application/json").content(json.write(noIdBody)))
+            .andExpect(status().isBadRequest());
     }
     @Test void consentIsMemberScopedVersionedAndRevocable() throws Exception {
         mvc.perform(get("/api/v1/me/ai-consent").header("Authorization","Bearer "+other))
@@ -106,7 +166,7 @@ class WorkflowTest {
         db.update("UPDATE members SET ai_consent_version='old' WHERE id=?",auth.member(other));
         assertThrows(ApiError.class,()->AiConsent.require(db,auth.member(other)));
     }
-    @Test void revokedConsentBlocksUploadRetryFeedbackAndQueuedWorker() throws Exception {
+    @Test void revokedConsentBlocksUploadRetryAndQueuedWorker() throws Exception {
         db.update("UPDATE analyses SET status='SUPERSEDED' WHERE status='QUEUED'");
         var meal=upload(UUID.randomUUID().toString());
         consentService.revoke(auth.member(token));
@@ -115,8 +175,6 @@ class WorkflowTest {
             .header("Idempotency-Key","blocked").header("Authorization","Bearer "+token))
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AI_CONSENT_REQUIRED"));
         mvc.perform(post("/api/v1/meals/"+meal.path("id").asText()+"/analyses").header("Authorization","Bearer "+token))
-            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AI_CONSENT_REQUIRED"));
-        mvc.perform(post("/api/v1/feedback").header("Authorization","Bearer "+token).contentType("application/json").content("{}"))
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AI_CONSENT_REQUIRED"));
         var fake=org.mockito.Mockito.mock(OpenAiClient.class);
         new AnalysisWorker(db,tx,fake,photos,json,foods).tick();

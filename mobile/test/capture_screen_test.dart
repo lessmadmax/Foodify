@@ -17,7 +17,10 @@ void main() {
     expect(find.text('갤러리에서 선택'), findsOneWidget);
     expect(find.text('AR 보조 촬영으로 분석'), findsNothing);
     expect(find.text('AR 깊이 진단 · 실험'), findsNothing);
-    expect(find.byWidgetPredicate((w) => w is OutlinedButton), findsNWidgets(2));
+    expect(
+      find.byWidgetPredicate((w) => w is OutlinedButton),
+      findsNWidgets(2),
+    );
     expect(
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNull,
@@ -49,24 +52,10 @@ void main() {
     expect(calls, isEmpty);
     expect(find.text('사진 촬영'), findsOneWidget);
   });
-  testWidgets('설정 개발자 메뉴에서 진단 실행', (tester) async {
-    const channel = MethodChannel('foodify/ar');
-    String? method;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          method = call.method;
-          return null;
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null),
-    );
+  testWidgets('설정에는 사용자 기능만 표시', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
-    expect(find.text('AR 깊이 진단 · 실험'), findsNothing);
-    await tester.tap(find.text('개발자 메뉴'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('AR 깊이 진단 · 실험'));
-    await tester.pumpAndSettle();
-    expect(method, 'openDiagnostics');
+    expect(find.text('내 그릇'), findsOneWidget);
+    expect(find.text('AI 전송 안내 및 동의'), findsOneWidget);
+    expect(find.text('개발자 메뉴'), findsNothing);
   });
 }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/api.dart';
 import '../core/ar_capabilities.dart';
+import '../core/theme.dart';
 import 'food_region_screen.dart';
 
 /// Meal-flow AR weight (area × height, M12): capture → user taps the food and
@@ -11,7 +12,7 @@ import 'food_region_screen.dart';
 /// vessel type → stored internal depth + observed rim/food surface → mean height
 /// and top-view area → grams = area × height × category density.
 /// Missing vessel/geometry stops calculation; AI does not replace food height.
-/// The depth volume is kept only as a reference. Returns the AREA_HEIGHT
+/// Returns the AREA_HEIGHT
 /// measurement; the server recomputes the weight on save.
 class ArWeightScreen extends StatefulWidget {
   const ArWeightScreen({
@@ -31,12 +32,15 @@ class ArWeightScreen extends StatefulWidget {
 
 class _ArWeightScreenState extends State<ArWeightScreen> {
   static const channel = MethodChannel('foodify/ar_research');
-  Map<String, dynamic>? preview, foodRegion, baseRegion, result;
+  Map<String, dynamic>? preview, foodRegion, baseRegion;
 
   /// Area × height result: on-device scale + server height/weight preview.
   Map<String, dynamic>? scale, height;
   Map<String, dynamic>? vesselReference;
   Map<String, dynamic>? vesselClassification;
+
+  /// Member's registered vessels (GET /vessels), loaded once per screen.
+  List<dynamic>? registeredVessels;
   String? vesselRegionKey;
   bool vesselAttempted = false;
   String heightError = '';
@@ -91,7 +95,6 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
       vesselClassification = null;
       vesselRegionKey = null;
       vesselAttempted = false;
-      result = null;
       scale = null;
       height = null;
       heightError = '';
@@ -131,7 +134,6 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
     if (!taps.any((t) => t[2] == 1)) {
       setState(() {
         foodRegion = null;
-        result = null;
         scale = null;
         height = null;
         tapNote = '음식 부분을 한 곳 이상 눌러 주세요.';
@@ -164,7 +166,6 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
           'reviewed': false,
           'volumeValidated': false,
         };
-        result = null;
         scale = null;
         height = null;
         heightError = '';
@@ -191,7 +192,6 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
   void clearTaps() => setState(() {
     taps.clear();
     foodRegion = null;
-    result = null;
     scale = null;
     height = null;
     tapNote = '사진에서 음식을 눌러 주세요. 여러 조각이면 2~3곳을 누르면 전체가 잡힙니다.';
@@ -210,7 +210,6 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
   Future<void> confirmRegion() async {
     setState(() {
       foodRegion = {...foodRegion!, 'reviewed': true};
-      result = null;
     });
     await estimate();
   }
@@ -257,7 +256,6 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
           foodRegion = value;
           taps.clear(); // a drawn outline replaces the tap cut
         }
-        result = null;
       });
       // A drawn outline counts as confirmed (reviewed=true): recompute right away.
       if (confirmed) await estimate();
@@ -284,18 +282,23 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
         );
         if (!mounted || framePath != frame) return;
         vesselClassification = answer;
-      } catch (_) {
+      } catch (e) {
         if (!mounted || framePath != frame) return;
+        // A failed request (budget, network) is retried on the next calculation.
+        vesselAttempted = false;
         vesselClassification = {
           'usable': false,
           'vesselType': 'unknown',
           'reason': 'classification_unavailable',
+          'error': errorText(e),
         };
       }
     }
     if (!mounted || framePath != frame) return;
     final classification = vesselClassification ?? const <String, dynamic>{};
-    if (classification['usable'] != true) {
+    // Registered vessels let the rim be measured even without a confident AI type.
+    final hasRegistered = (registeredVessels ?? const []).isNotEmpty;
+    if (classification['usable'] != true && !hasRegistered) {
       vesselReference = {
         ...classification,
         'usable': false,
@@ -316,6 +319,10 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
       if (!mounted || framePath != frame) return;
       vesselReference = {
         ...classification,
+        if (classification['usable'] != true) ...{
+          'vesselType': 'unknown',
+          'confidence': 'low',
+        },
         ...boundary,
         'rimPoints': boundary['rimPoints'] ?? const [],
         'usable':
@@ -337,39 +344,45 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
 
   Future<void> estimate() async {
     setState(() {
-      result = null;
       scale = null;
       height = null;
       heightError = '';
     });
+    if (registeredVessels == null && widget.api != null) {
+      try {
+        registeredVessels =
+            await widget.api!.request('GET', '/vessels') as List;
+      } catch (_) {
+        registeredVessels = const []; // no list: category default depth
+      }
+    }
+    if (!mounted) return;
     await detectVessel();
     if (!mounted) return;
     if (vesselReference?['usable'] != true) {
       final classified = vesselClassification?['usable'] == true;
+      final boundaryTried = vesselReference?['found'] == false;
+      final rejections = (vesselReference?['rejections'] as List?) ?? const [];
       setState(
-        () => heightError = classified
-            ? '그릇 경계를 확인하지 못해 저장된 접시 깊이를 적용할 수 없습니다. 중량을 계산하지 않았습니다.'
-            : '그릇 종류를 확실히 확인하지 못해 저장된 접시 깊이를 선택할 수 없습니다. 서버 연결과 촬영 사진을 확인해 주세요.',
+        () => heightError = boundaryTried
+            ? '그릇 경계를 찾지 못했습니다. 후보 ${vesselReference?['candidateCount'] ?? '-'}개 모두 검사 탈락:\n'
+                  '${rejections.join('\n')}\n중량을 계산하지 않았습니다. 그릇 전체가 보이게, 그림자가 적은 곳에서 다시 촬영해 주세요.'
+            : classified || (registeredVessels ?? const []).isNotEmpty
+            ? '그릇 경계를 확인하지 못해 접시 깊이를 적용할 수 없습니다. 중량을 계산하지 않았습니다.'
+            : vesselClassification?['error'] is String
+            ? '그릇 종류 판별 요청 실패: ${vesselClassification!['error']} 중량을 계산하지 않았습니다. 잠시 후 ③을 다시 눌러 주세요.'
+            : '그릇 종류를 확실히 확인하지 못해 접시 깊이를 정할 수 없습니다. 그릇 전체가 보이게 다시 촬영해 주세요.',
       );
       return;
     }
     final region = {
       'framePath': framePath,
       'foodName': widget.foodName,
+      'registeredVessels': registeredVessels ?? const [],
       'foodRegion': foodRegion,
       'baseRegion': baseRegion,
       if (vesselReference != null) 'vesselReference': vesselReference,
     };
-    // Depth volume: reference only (kept for later comparison with the scale).
-    Map<String, dynamic>? depth;
-    try {
-      depth = Map<String, dynamic>.from(
-        await channel.invokeMethod('estimate', region) as Map,
-      );
-    } catch (_) {
-      depth = null;
-    }
-    if (mounted) setState(() => result = depth);
     final measured = Map<String, dynamic>.from(
       await channel.invokeMethod('scale', region) as Map,
     );
@@ -430,6 +443,11 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
     'feature_points_plate' => '접시 면 깊이가 부족해 주변 특징점으로 거리를 쟀습니다.',
     'feature_points_food' =>
       '음식 위 특징점으로 거리를 쟀습니다. 음식 윗면 기준이라 면적이 조금 작게 나올 수 있습니다.',
+    'multiview_rim_default_depth' =>
+      '여러 사진으로 접시 기준면을 복원하고 그릇 종류별 기본 깊이로 바닥을 추정했습니다.',
+    'multiview_rim_registered_depth' =>
+      '여러 사진으로 접시 기준면을 복원하고 등록한 그릇의 측정 깊이로 바닥을 추정했습니다.',
+    'vessel_rim_registered_depth' => '등록한 그릇의 측정 깊이로 바닥을 추정했습니다.',
     _ => null,
   };
 
@@ -439,88 +457,87 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
       '접시 깊이 기준 평균 높이 ${fixed(h['heightCm'], 2)} cm (표면 깊이 ${h['heightSampleCount'] ?? '-'}점)',
     'FEATURE_POINTS' =>
       '접시 깊이 기준 평균 높이 ${fixed(h['heightCm'], 2)} cm (표면 특징점 ${h['heightSampleCount'] ?? '-'}개)',
+    'MULTIVIEW' =>
+      '접시 깊이 기준 평균 높이 ${fixed(h['heightCm'], 2)} cm (사진 복원점 ${h['heightSampleCount'] ?? '-'}개)',
     _ => '평균 높이 ${fixed(h['heightCm'], 2)} cm',
   };
 
   String fixed(Object? value, int digits) =>
       value is num ? value.toStringAsFixed(digits) : '-';
 
-  /// Quality-passed volume first; a held observed volume is allowed but flagged.
-  double? get volume {
-    final passed = result?['volumeMl'];
-    if (passed is num && passed > 0) return passed.toDouble();
-    final observed = result?['observedVolumeMl'];
-    return observed is num && observed > 0 ? observed.toDouble() : null;
-  }
-
-  bool get held => result?['volumeMl'] is! num;
+  int get step => preview == null
+      ? 0
+      : !confirmed
+      ? 1
+      : 2;
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('AR 중량 측정')),
     body: ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
       children: [
         Text(widget.foodName, style: Theme.of(context).textTheme.titleLarge),
-        const Text(
-          '평평한 접시에 담긴 음식 1가지를 바로 위에서 촬영하세요. 촬영 후 사진에서 음식을 눌러 윤곽을 잡습니다. 위에서 본 음식 면적 × 평균 높이(기기 측정, 없으면 AI) × 음식 분류별 밀도로 중량을 계산합니다(실측 검증 전 실험값).',
-        ),
-        const Text(
-          '땅콩처럼 흩어진 음식은 조각 2~3곳을 누르면 조각마다 윤곽이 잡혀 빈틈이 빠집니다.',
-          style: TextStyle(fontSize: 12),
-        ),
-        if (busy) const LinearProgressIndicator(),
-        if (message.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(message, style: const TextStyle(color: Colors.red)),
-          ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
+        StepBar(step: step),
+        const SizedBox(height: 12),
+        Text(switch (step) {
+          0 => '그릇 전체가 보이게 바로 위에서, 5초 동안 휴대폰을 좌우로 천천히 움직이며 찍어 주세요.',
+          1 => '사진에서 음식을 누르면 윤곽이 잡혀요. 흩어진 음식은 2~3곳을 눌러 주세요.',
+          _ => '위에서 본 면적 × 평균 높이 × 음식 밀도로 계산한 실험값이에요.',
+        }, style: Theme.of(context).textTheme.bodySmall),
+        if (busy) ...[
+          const SizedBox(height: 8),
+          const LinearProgressIndicator(),
+        ],
+        if (message.isNotEmpty) ProblemBox(text: message),
+        const SizedBox(height: 12),
         FilledButton.icon(
           onPressed: busy ? null : () => run(capture),
           icon: const Icon(Icons.camera_alt),
           label: Text(preview == null ? '① AR 촬영' : '① 다시 촬영'),
         ),
         if (preview != null) ...[
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 300,
-            child: Center(
-              child: AspectRatio(
-                aspectRatio:
-                    ((preview!['imageWidth'] as num?) ?? 4) /
-                    ((preview!['imageHeight'] as num?) ?? 3),
-                child: LayoutBuilder(
-                  builder: (context, box) => GestureDetector(
-                    key: const ValueKey('ar-photo-tap'),
-                    onTapUp: (d) => addTap(d.localPosition, box.biggest),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.file(
-                          File(preview!['imagePath'] as String),
-                          fit: BoxFit.fill,
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: AspectRatio(
+              aspectRatio:
+                  ((preview!['imageWidth'] as num?) ?? 4) /
+                  ((preview!['imageHeight'] as num?) ?? 3),
+              child: LayoutBuilder(
+                builder: (context, box) => GestureDetector(
+                  key: const ValueKey('ar-photo-tap'),
+                  onTapUp: (d) => addTap(d.localPosition, box.biggest),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Image.file(
+                        File(preview!['imagePath'] as String),
+                        fit: BoxFit.fill,
+                      ),
+                      CustomPaint(
+                        painter: _RegionPainter(
+                          foodRegion?['foodPolygons'] as List? ?? const [],
+                          taps: List.of(taps),
                         ),
-                        CustomPaint(
-                          painter: _RegionPainter(
-                            foodRegion?['foodPolygons'] as List? ?? const [],
-                            taps: List.of(taps),
-                          ),
-                        ),
-                        if (segmenting)
-                          const Center(child: CircularProgressIndicator()),
-                      ],
-                    ),
+                      ),
+                      if (segmenting)
+                        const Center(child: CircularProgressIndicator()),
+                    ],
                   ),
                 ),
               ),
             ),
           ),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
+            runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               SegmentedButton<bool>(
+                showSelectedIcon: false,
                 segments: const [
                   ButtonSegment(
                     value: false,
@@ -552,8 +569,12 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
           if (tapNote.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Text(tapNote),
+              child: Text(
+                tapNote,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
+          const SizedBox(height: 8),
           if (foodRegion != null && !confirmed)
             FilledButton.icon(
               onPressed: busy ? null : () => run(confirmRegion),
@@ -561,81 +582,290 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
               label: const Text('윤곽이 맞아요 (중량 계산)'),
             ),
           if (confirmed)
-            const Text('✓ 음식 윤곽 확인됨', style: TextStyle(color: Colors.green)),
-          Wrap(
-            spacing: 8,
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.check_circle,
+                    color: FoodifyColors.green,
+                    size: 18,
+                  ),
+                  SizedBox(width: 6),
+                  Text(
+                    '음식 윤곽 확인됨',
+                    style: TextStyle(
+                      color: FoodifyColors.green,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Row(
             children: [
-              OutlinedButton(
-                onPressed: busy ? null : () => run(() => editRegion(false)),
-                child: Text(
-                  foodRegion == null ? '② 음식 영역 직접 지정' : '② 음식 영역 직접 수정',
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: busy ? null : () => run(() => editRegion(false)),
+                  child: Text(
+                    foodRegion == null ? '② 음식 영역 직접 지정' : '② 음식 영역 직접 수정',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.tonal(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(50),
+                  ),
+                  onPressed: busy || !confirmed ? null : () => run(estimate),
+                  child: const Text('③ 중량 다시 계산'),
                 ),
               ),
             ],
           ),
-          FilledButton(
-            onPressed: busy || !confirmed ? null : () => run(estimate),
-            child: const Text('③ 중량 다시 계산'),
-          ),
-        ],
-        if (scale != null) ...[
-          const SizedBox(height: 8),
-          Text(
-            '음식 면적 ${fixed(scale!['areaCm2'], 1)} cm² · 접시까지 ${fixed((scale!['distanceMm'] as num?)?.toDouble() == null ? null : (scale!['distanceMm'] as num) / 10, 1)} cm',
-          ),
-          if (distanceSourceNote(scale!['distanceSource']) case final note?)
-            Text(note, style: Theme.of(context).textTheme.bodySmall),
         ],
         if (busy && confirmed && scale != null && height == null)
-          const Text('접시 깊이 기준 높이로 예상 중량을 계산하는 중…'),
-        if (heightError.isNotEmpty)
-          Text(heightError, style: const TextStyle(color: Colors.red)),
-        if (height != null) ...[
-          Text(
-            '예상 중량: ${fixed(height!['grams'], 1)} g',
-            style: Theme.of(context).textTheme.titleMedium,
+          const Padding(
+            padding: EdgeInsets.only(top: 12),
+            child: Text('예상 중량을 계산하는 중…'),
           ),
-          Text(
-            '면적 ${fixed(height!['areaCm2'], 1)} cm² × ${heightLabel(height!)} '
-            '= ${fixed(height!['volumeMl'], 1)} mL × ${height!['densityGroupLabel']} 밀도 ${height!['densityGPerMl']} g/mL'
-            '${height!['majorCategory'] == null ? '' : ' (DB 분류: ${height!['majorCategory']})'}',
-            style: const TextStyle(fontSize: 12),
-          ),
-          FilledButton(
-            onPressed: busy
-                ? null
-                : () => Navigator.pop(context, {
-                    'method': 'AREA_HEIGHT',
-                    'areaCm2': height!['areaCm2'],
-                    'heightCm': height!['heightCm'],
-                    'heightSamples': height!['heightSamples'] ?? const [],
-                    'heightMethod': height!['heightMethod'] ?? 'AI',
-                    if (height!['heightSampleCount'] is int)
-                      'heightSampleCount': height!['heightSampleCount'],
-                    'distanceMm': height!['distanceMm'],
-                    if (scale?['vesselReference'] != null)
-                      'vesselReference': scale!['vesselReference'],
-                    if (volume != null) 'depthVolumeMl': volume,
-                    'qualityHold':
-                        (scale?['vesselReference'] as Map?)?['applied'] == true,
-                    'holdReasons':
-                        (scale?['vesselReference'] as Map?)?['applied'] == true
-                        ? const ['기본 깊이로 기준면을 근사한 미검증 측정값']
-                        : const <String>[],
-                  }),
-            child: const Text('이 중량 적용'),
+        if (heightError.isNotEmpty) ProblemBox(text: heightError),
+        if (scale != null || height != null) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (height != null) ...[
+                    Text('예상 중량', style: Theme.of(context).textTheme.bodySmall),
+                    Text(
+                      '예상 중량: ${fixed(height!['grams'], 1)} g',
+                      style: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '면적 ${fixed(height!['areaCm2'], 1)} cm² × ${heightLabel(height!)} '
+                      '= ${fixed(height!['volumeMl'], 1)} mL × ${height!['densityGroupLabel']} 밀도 ${height!['densityGPerMl']} g/mL'
+                      '${height!['majorCategory'] == null ? '' : ' (DB 분류: ${height!['majorCategory']})'}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (scale != null) ...[
+                    Text(
+                      ArWeightScreenNotes.vesselNote(
+                        scale!['vesselReference'] as Map?,
+                      ),
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      '음식 면적 ${fixed(scale!['areaCm2'], 1)} cm² · 접시까지 ${fixed((scale!['distanceMm'] as num?)?.toDouble() == null ? null : (scale!['distanceMm'] as num) / 10, 1)} cm',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    if (distanceSourceNote(scale!['distanceSource'])
+                        case final note?)
+                      Text(note, style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                  if (height != null) ...[
+                    const SizedBox(height: 14),
+                    FilledButton(
+                      onPressed: busy
+                          ? null
+                          : () => Navigator.pop(context, {
+                              'method': 'AREA_HEIGHT',
+                              'areaCm2': height!['areaCm2'],
+                              'heightCm': height!['heightCm'],
+                              'heightSamples':
+                                  height!['heightSamples'] ?? const [],
+                              'heightMethod': height!['heightMethod'] ?? 'AI',
+                              if (height!['heightSampleCount'] is int)
+                                'heightSampleCount':
+                                    height!['heightSampleCount'],
+                              'distanceMm': height!['distanceMm'],
+                              if (scale?['vesselReference'] != null)
+                                'vesselReference': scale!['vesselReference'],
+                              'qualityHold':
+                                  (scale?['vesselReference']
+                                      as Map?)?['applied'] ==
+                                  true,
+                              'holdReasons':
+                                  (scale?['vesselReference']
+                                          as Map?)?['applied'] ==
+                                      true
+                                  ? [
+                                      (scale?['vesselReference']
+                                                  as Map?)?['registeredVesselId'] !=
+                                              null
+                                          ? '등록 그릇의 측정 깊이로 바닥을 근사한 미검증 측정값'
+                                          : '기본 깊이로 기준면을 근사한 미검증 측정값',
+                                    ]
+                                  : const <String>[],
+                            }),
+                      child: const Text('이 중량 적용'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ],
-        if (result != null)
-          Text(
-            volume == null
-                ? '참고: 깊이 부피를 계산하지 못했습니다.'
-                : '참고: 깊이로 잰 부피 ${volume!.toStringAsFixed(1)} mL${held ? ' (품질 확인 필요)' : ''} — 중량 계산에는 쓰지 않습니다.',
-            style: const TextStyle(fontSize: 12, color: Colors.grey),
-          ),
       ],
     ),
   );
+}
+
+/// 촬영 → 윤곽 → 결과 progress.
+class StepBar extends StatelessWidget {
+  const StepBar({super.key, required this.step});
+  final int step;
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      for (final (i, label) in const ['촬영', '음식 윤곽', '결과'].indexed) ...[
+        if (i > 0)
+          Expanded(
+            child: Container(
+              height: 2,
+              color: i <= step ? FoodifyColors.green : FoodifyColors.line,
+            ),
+          ),
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircleAvatar(
+              radius: 13,
+              backgroundColor: i <= step
+                  ? FoodifyColors.green
+                  : FoodifyColors.line,
+              foregroundColor: i <= step ? Colors.white : FoodifyColors.muted,
+              child: i < step
+                  ? const Icon(Icons.check, size: 16)
+                  : Text(
+                      '${i + 1}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: i == step ? FontWeight.w700 : FontWeight.w400,
+                color: i <= step ? FoodifyColors.ink : FoodifyColors.muted,
+              ),
+            ),
+          ],
+        ),
+      ],
+    ],
+  );
+}
+
+/// A measurement failure: one-line summary and what to do, full detail folded.
+class ProblemBox extends StatelessWidget {
+  const ProblemBox({super.key, required this.text});
+  final String text;
+
+  static (String, String?) summary(String text) {
+    final code = RegExp(r'\[([A-Z_]+)\]').firstMatch(text)?.group(1);
+    const retake = '그릇 전체가 보이게, 휴대폰을 좌우로 천천히 움직이며 다시 촬영해 주세요.';
+    return switch (code) {
+      'AR_AND_MULTIVIEW_FAILED' ||
+      'NO_VALID_CANDIDATE' ||
+      'RIM_POINT_COUNT' ||
+      'RIM_POINT_SPREAD' ||
+      'RIM_PLANE_QUALITY' ||
+      'RIM_PLANE_SPREAD' ||
+      'RIM_PLANE_FIT' ||
+      'MULTIVIEW_PLANE_STABILITY' => ('그릇 테두리 높이를 재지 못했어요.', retake),
+      'REGISTERED_NO_MATCH' => (
+        '그릇 종류를 확인하지 못했고 등록한 그릇과도 맞지 않아요.',
+        '내 그릇에 등록했는지 확인하거나 다시 촬영해 주세요.',
+      ),
+      'FOOD_OUTSIDE_RIM' => ('음식 윤곽이 그릇 밖으로 나갔어요.', '음식 윤곽을 다시 잡아 주세요.'),
+      'FOOD_BELOW_BOTTOM' => (
+        '추정한 그릇 바닥이 실제와 맞지 않아요.',
+        '내 그릇에 이 그릇을 등록하면 정확해져요.',
+      ),
+      'AR_TRACKING' => ('촬영 중 위치 추적이 끊겼어요.', retake),
+      'RIM_SHAPE' ||
+      'RIM_AREA' ||
+      'RIM_CONVEXITY' ||
+      'RIM_COORDINATES' => ('그릇 경계 모양을 확인하지 못했어요.', retake),
+      'VESSEL_DISTANCE' => (
+        '측정 거리가 범위를 벗어났어요.',
+        '그릇에서 30~60cm 거리에서 다시 촬영해 주세요.',
+      ),
+      _ => (text.split('\n').first, null),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (title, hint) = summary(text);
+    final hasDetail = text.trim() != title.trim();
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+      decoration: BoxDecoration(
+        color: FoodifyColors.badSoft,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(
+                Icons.error_outline,
+                color: FoodifyColors.bad,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    color: FoodifyColors.bad,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (hint != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 28, top: 4),
+              child: Text(hint),
+            ),
+          if (hasDetail)
+            ExpansionTile(
+              tilePadding: const EdgeInsets.only(left: 28),
+              dense: true,
+              title: const Text('자세히 보기', style: TextStyle(fontSize: 13)),
+              childrenPadding: const EdgeInsets.only(left: 28, bottom: 10),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  text,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            )
+          else
+            const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
 }
 
 /// Draws the food outline (image-normalized polygons) over the AR photo.
@@ -683,4 +913,26 @@ class _RegionPainter extends CustomPainter {
       old.polygons != polygons ||
       old.taps.length != taps.length ||
       old.taps != taps;
+}
+
+/// Text helpers of the AR weight screen (kept public for tests).
+class ArWeightScreenNotes {
+  /// Which depth located the bottom: a registered vessel or the category default.
+  static String vesselNote(Map? ref) {
+    if (ref == null) return '';
+    final depth = ref['internalDepthCm'];
+    final depthText = depth is num ? '${depth.toStringAsFixed(1)} cm' : '-';
+    if (ref['registeredVesselName'] != null) {
+      return '내 그릇: ${ref['registeredVesselName']} (측정 깊이 $depthText)';
+    }
+    final reason = (ref['registeredMatch'] as Map?)?['reason'];
+    final why = switch (reason) {
+      'no_registered_vessels' => '등록된 그릇 없음',
+      'no_size_match' => '크기가 맞는 등록 그릇 없음',
+      'appearance_mismatch' => '테두리 색이 맞는 등록 그릇 없음',
+      'ambiguous' => '비슷한 등록 그릇이 여러 개',
+      _ => null,
+    };
+    return '그릇 종류별 기본 깊이 $depthText 사용${why == null ? '' : ' ($why)'} · 대략값';
+  }
 }

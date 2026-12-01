@@ -58,11 +58,17 @@ void main() {
       throw PlatformException(code: 'AR_RESEARCH_FAILED', message: detail);
     });
     await tester.pumpAndSettle();
+    // Summary and action first; the full codes and counts are folded.
+    expect(find.text('그릇 테두리 높이를 재지 못했어요.'), findsOneWidget);
+    expect(find.text(detail), findsNothing);
+    await tester.tap(find.text('자세히 보기'));
+    await tester.pumpAndSettle();
     expect(find.text(detail), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
   for (final scenario in [
     'success',
+    'multiview',
     'offline',
     'noBoundary',
     'noHeight',
@@ -151,7 +157,9 @@ void main() {
             return {
               'areaCm2': 20.0,
               'measuredHeightCm': scenario == 'noHeight' ? null : 1.5,
-              'measuredHeightSource': 'DEPTH',
+              'measuredHeightSource': scenario == 'multiview'
+                  ? 'MULTIVIEW'
+                  : 'DEPTH',
               'measuredHeightSamples': 30,
               'distanceMm': 308.0,
               'vesselReference': {
@@ -198,9 +206,15 @@ void main() {
       }
       expect(find.textContaining('접시 영역 직접'), findsNothing);
       expect(find.textContaining('flat_plate'), findsNothing);
-      if (scenario == 'success') {
+      if (scenario == 'success' || scenario == 'multiview') {
         expect(state.height['heightCm'], 1.5);
-        expect(state.height['heightMethod'], 'DEPTH');
+        expect(
+          state.height['heightMethod'],
+          scenario == 'multiview' ? 'MULTIVIEW' : 'DEPTH',
+        );
+        if (scenario == 'multiview') {
+          expect(find.textContaining('사진 복원점'), findsOneWidget);
+        }
         expect(api.requests.where((p) => p == '/ar/preview'), hasLength(1));
       } else {
         expect(state.height, isNull);
@@ -216,7 +230,8 @@ void main() {
       }
       await tester.runAsync(() async => await state.estimate());
       await tester.pumpAndSettle();
-      expect(api.detections, 1);
+      // A failed classification request (offline/budget) is retried; a result is cached.
+      expect(api.detections, scenario == 'offline' ? 2 : 1);
       expect(calls.length, noScale ? 0 : 2);
       expect(segmentCalls, unavailable ? 0 : 1);
       if (!noScale) {
@@ -243,7 +258,8 @@ void main() {
         await state.confirmRegion();
       });
       await tester.pumpAndSettle();
-      expect(api.detections, 2);
+      // New capture: one more classification (offline already retried once above).
+      expect(api.detections, scenario == 'offline' ? 3 : 2);
       expect(api.requests, isNot(contains('/ar/height')));
       expect(tester.takeException(), isNull);
     });

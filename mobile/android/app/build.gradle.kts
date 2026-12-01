@@ -8,9 +8,9 @@ plugins {
 }
 
 dependencies {
+    implementation("org.opencv:opencv:4.11.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     implementation("com.google.ar:core:1.48.0")
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
     implementation("com.google.code.gson:gson:2.13.2")
     testImplementation("junit:junit:4.13.2")
 }
@@ -37,6 +37,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        testInstrumentationRunner = "com.example.foodify.ar.ArMultiviewReplayInstrumentation"
     }
 
     signingConfigs {

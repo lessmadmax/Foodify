@@ -8,6 +8,7 @@ class ArVesselSelectorTest {
     private val corners=doubleArrayOf(0.0,0.0,1.0,0.0,0.0,1.0,1.0,1.0)
     private val food=listOf(listOf(.4 to .4,.6 to .4,.6 to .6,.4 to .6))
     private val rim=List(12) {i->val a=2*PI*i/12;(.5+.3*cos(a)) to (.5+.3*sin(a))}
+    private val soupBottom=300+ArVessel.depthsCm.getValue("soup_bowl")*10
     private val detection=ArVessel.Detection("soup_bowl","high",rim,"mobile_sam_outer_boundary")
     private fun frame():ArVolume.Frame {
         val depth=IntArray(160*120) {i->if(ArVolume.mask((i%160+.5)/160,(i/160+.5)/120,food))310 else 300}
@@ -20,7 +21,7 @@ class ArVesselSelectorTest {
         val r=result["vesselReference"] as Map<*,*>
         assertEquals("single:frame-02",r["selectedCandidate"])
         assertEquals(2,r["candidateCount"]);assertEquals(1,r["validCandidateCount"])
-        assertEquals(330.0,result["distanceMm"] as Double,.01)
+        assertEquals(soupBottom,(result["vesselReference"] as Map<*,*>)["bottomDistanceMm"] as Double,.01)
     }
     @Test fun morePointsDoNotBeatCleanerPlane() {
         val f=frame()
@@ -54,7 +55,7 @@ class ArVesselSelectorTest {
         val ref=ArFusion.Observation("frame-02",f,pose)
         val other=ref.copy(id="frame-01",pose=ArFusion.Pose(doubleArrayOf(.005,0.0,0.0),pose.quaternion))
         val result=ArVesselSelector.scale(ref,listOf(other),food,detection)
-        assertEquals(330.0,result["distanceMm"] as Double,.01)
+        assertEquals(soupBottom,(result["vesselReference"] as Map<*,*>)["bottomDistanceMm"] as Double,.01)
         assertEquals("single:frame-01",(result["vesselReference"] as Map<*,*>)["selectedCandidate"])
     }
     @Test fun badMappingInAnotherFrameDoesNotDiscardHealthyOriginal() {

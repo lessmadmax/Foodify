@@ -31,4 +31,14 @@ class VesselGeometryTest {
         val shifted=BooleanArray(40000) {i->val x=(i%200+.5)/200;val y=(i/200+.5)/200;(x-.2)*(x-.2)+(y-.2)*(y-.2)<.12*.12}
         assertNull(VesselGeometry.candidate(shifted,200,200,food,.99))
     }
-}
+    @Test fun rejectionsNameTheFailedCheck() {
+        VesselGeometry.evaluate(circle(),200,200,food,.1).second.let {assertTrue(it,it.startsWith("IOU:"))}
+        VesselGeometry.evaluate(BooleanArray(40000){true},200,200,food,.99).second.let {assertTrue(it,it.startsWith("SIZE:"))}
+        val foodOnly=BooleanArray(40000) {ArVolume.mask((it%200+.5)/200,(it/200+.5)/200,food)}
+        // Food-only mask is ~2% of the photo here, so the size check may fire first.
+        VesselGeometry.evaluate(foodOnly,200,200,food,.99).second.let {assertTrue(it,it.substringBefore(':') in setOf("FOOD_ONLY","SIZE"))}
+        // Elongated object around the food (e.g. a tray): not a round vessel.
+        val tray=BooleanArray(40000) {i->val x=(i%200+.5)/200;val y=(i/200+.5)/200;(x-.5)*(x-.5)/(.4*.4)+(y-.5)*(y-.5)/(.12*.12)<1}
+        VesselGeometry.evaluate(tray,200,200,food,.99).second.let {assertTrue(it,it.startsWith("ASPECT:"))}
+        assertEquals("OK",VesselGeometry.evaluate(circle(),200,200,food,.95).second)
+    }}

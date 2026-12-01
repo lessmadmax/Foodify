@@ -34,6 +34,11 @@ class VesselReferenceTest {
             VesselReference.normalize(json.read(detection("flat_plate","high"))).get("rimPoints")));
         var stored=VesselReference.measurement(input);
         assertEquals(.8,stored.get("internalDepthCm"));assertEquals(false,stored.get("volumeValidated"));
+        assertEquals("flat_bottom_approximation",stored.get("bottomModel"));
+        input.put("bottomModel","paraboloid_bottom_v1");
+        assertEquals("paraboloid_bottom_v1",VesselReference.measurement(input).get("bottomModel"));
+        input.put("bottomModel","anything_else");
+        assertEquals("flat_bottom_approximation",VesselReference.measurement(input).get("bottomModel"));
         input.put("measurementSelection","validated_candidates_v1");input.put("selectedCandidate","single:frame-02");
         input.put("candidateCount",4);input.put("validCandidateCount",2);
         var selected=VesselReference.measurement(input);
@@ -42,6 +47,12 @@ class VesselReferenceTest {
         input.put("validCandidateCount",5);
         assertThrows(RuntimeException.class,()->VesselReference.measurement(input));
         input.put("validCandidateCount",2);
+        input.put("rimSource","MULTIVIEW");
+        input.set("multiview",json.read("{\"version\":\"sift_pose_v1\",\"frameIds\":[\"frame-00\",\"frame-01\",\"frame-02\"],\"stableTracks\":100,\"uniquePoints\":80,\"baselineMm\":40,\"elapsedMs\":500}"));
+        assertEquals("MULTIVIEW",VesselReference.measurement(input).get("rimSource"));
+        ((com.fasterxml.jackson.databind.node.ObjectNode)input.get("multiview")).put("baselineMm",0);
+        assertThrows(RuntimeException.class,()->VesselReference.measurement(input));
+        ((com.fasterxml.jackson.databind.node.ObjectNode)input.get("multiview")).put("baselineMm",40);
         input.put("rimDistanceMm",Double.NaN);
         assertThrows(RuntimeException.class,()->VesselReference.measurement(input));
     }

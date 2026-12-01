@@ -52,7 +52,7 @@ public class MealService {
         if(!n.isNumber() || !(v>0 && v<=max)) throw ApiError.bad(error);
         return v;
     }
-    private Map<String,Object> applyArMeasurement(JsonNode ar,com.fasterxml.jackson.databind.node.ObjectNode input) {
+    private Map<String,Object> applyArMeasurement(String member,JsonNode ar,com.fasterxml.jackson.databind.node.ObjectNode input) {
         // AREA_HEIGHT (current): top-view area (AR scale) × AI mean height. AR_VOLUME: legacy depth volume.
         boolean areaHeight="AREA_HEIGHT".equals(ar.path("method").asText()) || ar.has("heightCm");
         double area=Double.NaN,height=Double.NaN,volume;
@@ -81,22 +81,26 @@ public class MealService {
             if(ar.path("depthVolumeMl").isNumber() && ar.path("depthVolumeMl").asDouble()>0) m.put("depthVolumeMl",ar.path("depthVolumeMl").asDouble());
             // Device-measured height (depth or ARCore feature points) when the app had one; AI height otherwise.
             String method=ar.path("heightMethod").asText("AI");
-            if(!Set.of("DEPTH","FEATURE_POINTS").contains(method)) method="AI";
+            if(!Set.of("DEPTH","FEATURE_POINTS","MULTIVIEW").contains(method)) method="AI";
             m.put("heightMethod",method);
             m.put("heightSource",switch(method) {
                 case "DEPTH" -> "기기 깊이 측정(음식 윗면과 접시 면의 차이 평균)";
                 case "FEATURE_POINTS" -> "ARCore 특징점 측정(음식 위 점과 접시 면의 차이 평균)";
+                case "MULTIVIEW" -> "다중 사진 복원(접시 깊이로 추정한 바닥과 음식 표면의 높이 차 평균)";
                 default -> "OpenAI 평균 높이 "+HEIGHT_CALLS+"회 중앙값";
             });
             if(!"AI".equals(method) && ar.path("heightSampleCount").isInt()) m.put("heightSampleCount",Math.min(1_000_000,Math.max(0,ar.path("heightSampleCount").asInt())));
         }
         m.put("qualityHold",ar.path("qualityHold").asBoolean(false));
         if(ar.path("vesselReference").isObject()) {
-            var vessel=com.example.foodify.ai.VesselReference.measurement(ar.path("vesselReference"));
+            var vessel=com.example.foodify.ai.VesselReference.measurement(ar.path("vesselReference"),id->{
+                var rows=db.queryForList("SELECT name,depth_mm FROM user_vessels WHERE id=? AND member_id=?",id,member);
+                return rows.isEmpty()?null:rows.getFirst();
+            });
             m.put("vesselReference",vessel);
             if(Boolean.TRUE.equals(vessel.get("applied"))) {
                 m.put("qualityHold",true);
-                if(reasons.size()<10) reasons.add("기본 깊이로 기준면을 근사한 미검증 측정값");
+                if(reasons.size()<10) reasons.add(vessel.containsKey("registeredVesselId")?"등록 그릇의 측정 깊이로 바닥을 근사한 미검증 측정값":"기본 깊이로 기준면을 근사한 미검증 측정값");
             }
         }
         m.put("holdReasons",reasons); m.put("majorCategory",major); m.put("densityGroup",group.id()); m.put("densityGroupLabel",group.label());
@@ -152,7 +156,7 @@ public class MealService {
             }
             Map<String,Object> measurement=null;
             if(item.path("arMeasurement").isObject() && calculationInput.isObject())
-                measurement=applyArMeasurement(item.get("arMeasurement"),(com.fasterxml.jackson.databind.node.ObjectNode)calculationInput);
+                measurement=applyArMeasurement(member,item.get("arMeasurement"),(com.fasterxml.jackson.databind.node.ObjectNode)calculationInput);
             var calculated=foods.calculate(calculationInput);
             if(measurement!=null) {calculated.put("weightMeasurement",measurement);computed.add(calculated);return;}
             // Preserve server-generated evidence only for an unambiguous unchanged food/weight.
