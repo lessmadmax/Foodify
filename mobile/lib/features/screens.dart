@@ -478,7 +478,7 @@ class _HomeState extends ConsumerState<HomeScreen> {
     floatingActionButton: FloatingActionButton.extended(
       onPressed: () => context.push('/capture').then((_) => load()),
       icon: const Icon(Icons.camera_alt),
-      label: const Text('한 끼 촬영'),
+      label: const Text('음식 촬영'),
     ),
     body: RefreshIndicator(
       onRefresh: load,
@@ -880,10 +880,10 @@ class _CaptureState extends ConsumerState<CaptureScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('한 끼 촬영')),
+    appBar: AppBar(title: const Text('음식 촬영')),
     body: body([
       Text(
-        paths.isEmpty ? '한 끼를 촬영하거나 갤러리에서 선택하세요' : '선택한 사진을 확인하고 분석하세요',
+        paths.isEmpty ? '음식을 촬영하거나 갤러리에서 선택하세요' : '선택한 사진을 확인하고 분석하세요',
         style: Theme.of(context).textTheme.titleLarge,
       ),
       gap(),

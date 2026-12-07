@@ -23,6 +23,7 @@ data/nutrition/processed/
 # AI Hub 음식 이미지 원본(대용량, 재배포 금지)
 data/food-images/
 scripts/__pycache__/
+/docs/
 
 /mobile/android/app/src/main/assets/food101/food101.onnx
 /mobile/android/app/src/main/assets/mobilesam/*.onnx
