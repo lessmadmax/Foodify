@@ -24,6 +24,7 @@ data/nutrition/processed/
 data/food-images/
 scripts/__pycache__/
 /docs/
+/[Cc][Ll][Aa][Uu][Dd][Ee].md
 
 /mobile/android/app/src/main/assets/food101/food101.onnx
 /mobile/android/app/src/main/assets/mobilesam/*.onnx
