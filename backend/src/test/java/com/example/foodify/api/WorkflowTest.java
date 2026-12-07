@@ -116,6 +116,21 @@ class WorkflowTest {
         mvc.perform(delete("/api/v1/vessels/"+id).header("Authorization","Bearer "+other)).andExpect(status().isNotFound());
         mvc.perform(delete("/api/v1/vessels/"+id).header("Authorization","Bearer "+token)).andExpect(status().isOk());
     }
+    @Test void contourRegistrationKeepsUnvalidatedProvenanceAndRejectsUnstablePlane() throws Exception {
+        var contour=new LinkedHashMap<String,Object>(Map.of("version","circle_contour_pose_v1","frames",6,
+            "meanErrorPx",.5,"maxHeldoutP95Px",1.2,"maxCenterChangeMm",.8,"maxDiameterChangeMm",.2,"maxNormalChangeDegrees",.4));
+        contour.put("volumeValidated",true);contour.put("floorDepthInferred",true);
+        var body=Map.of("name","윤곽 등록 시험","depthMm",30,"diameterMm",150,
+            "evidence",Map.of("rimMethod","circle_contour_pose_v1","contourEvidence",contour));
+        mvc.perform(post("/api/v1/vessels").header("Authorization","Bearer "+token).contentType("application/json").content(json.write(body)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.evidence.rimMethod").value("circle_contour_pose_v1"))
+            .andExpect(jsonPath("$.evidence.contourEvidence.volumeValidated").value(false))
+            .andExpect(jsonPath("$.evidence.contourEvidence.floorDepthInferred").value(false));
+        contour.put("maxCenterChangeMm",14.8);
+        mvc.perform(post("/api/v1/vessels").header("Authorization","Bearer "+token).contentType("application/json").content(json.write(body)))
+            .andExpect(status().isBadRequest());
+    }
     @Test void mealSaveUsesOnlyOwnRegisteredVesselDepth() throws Exception {
         String mine=registerVessel(token,36.9),theirs=registerVessel(other,50.0);
         JsonNode meal=upload(UUID.randomUUID().toString());String id=meal.path("id").asText();

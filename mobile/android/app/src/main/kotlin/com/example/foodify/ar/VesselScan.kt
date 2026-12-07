@@ -58,15 +58,31 @@ object VesselScan {
     fun scan(segmenter:SamSegmenter,frame:File,siblings:List<File>,tap:Pair<Double,Double>):Map<String,Any?> {
         val photo=ArPhoto.ensure(frame)
         val boundary=rim(segmenter,photo,tap)
-        val rim=polygons(listOf(boundary["rimPoints"])).first()
-        val reconstruction=ArMultiview.reconstruct(frame,siblings)
-        val c=reconstruction.camera
-        val measured=ArVessel.scanEmpty(c.width,c.height,c.fx,c.fy,c.cx,c.cy,rim,reconstruction.points)
+        var rim=polygons(listOf(boundary["rimPoints"])).first()
+        val reconstructionResult=runCatching {ArMultiview.reconstruct(frame,siblings)}
+        val reconstruction=reconstructionResult.getOrNull()
+        val c=reconstruction?.camera ?: ArMultiview.readCamera(frame)
+        val points=reconstruction?.points ?: emptyList()
+        var contour:ArContourRim.Result?=null
+        val measured=try {
+            reconstructionResult.getOrThrow()
+            ArVessel.scanEmpty(c.width,c.height,c.fx,c.fy,c.cx,c.cy,rim,points)
+        }catch(original:Exception) {
+            val reason=original.message.orEmpty()
+            // A good rim with an unobserved floor must not be refitted to manufacture a depth.
+            if(reason.contains("[FLOOR_"))throw original
+            contour=try {ArContourRim.reconstruct(frame,siblings,rim)}catch(failure:Exception) {
+                throw IllegalArgumentException("그릇 기준면 복원 실패\n특징점 경로: ${reason.take(350)}\n윤곽 경로: ${failure.message}",failure)
+            }
+            rim=contour.geometry.boundary()
+            ArVessel.scanEmpty(c.width,c.height,c.fx,c.fy,c.cx,c.cy,rim,points,contour=contour.geometry)
+        }
         val (pixels,w,h)=ArPhoto.pixels(photo)
         val appearance=VesselAppearance.histogram(pixels,w,h,rim)
         return measured+mapOf("appearance" to appearance?.toList(),"boundarySeed" to boundary["seed"],
-            "multiview" to mapOf("version" to "sift_pose_v1","frameIds" to reconstruction.frameIds,
-                "stableTracks" to reconstruction.tracks,"uniquePoints" to reconstruction.points.size,
-                "baselineMm" to reconstruction.baselineMm,"elapsedMs" to reconstruction.elapsedMs))
+            "multiview" to mapOf("version" to "sift_pose_v1","frameIds" to (reconstruction?.frameIds ?: emptyList<String>()),
+                "stableTracks" to (reconstruction?.tracks ?: 0),"uniquePoints" to points.size,
+                "baselineMm" to reconstruction?.baselineMm,"elapsedMs" to reconstruction?.elapsedMs))+
+            (contour?.let {mapOf("contourEvidence" to it.evidence())} ?: emptyMap())
     }
 }

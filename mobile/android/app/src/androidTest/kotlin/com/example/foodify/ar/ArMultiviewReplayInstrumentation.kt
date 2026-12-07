@@ -17,6 +17,25 @@ class ArMultiviewReplayInstrumentation:Instrumentation() {
             val reference=config.getString("reference");require(reference.matches(Regex("frame-[0-9]{2}")))
             val folder=File(targetContext.filesDir,"ar-diagnostics/$session")
             val frames=folder.listFiles().orEmpty().filter {it.isDirectory&&it.name.matches(Regex("frame-[0-9]{2}"))}.sortedBy {it.name}.take(10)
+            if(config.optBoolean("contourReview")) {
+                val segmenter=SamSegmenter(targetContext);val report=linkedMapOf<String,Any?>("session" to session,"reference" to reference,"apiCalls" to 0,"volumeValidated" to false)
+                try {
+                    val tap=config.getJSONArray("tap");val point=Pair(tap.getDouble(0),tap.getDouble(1))
+                    val boundary=VesselScan.rim(segmenter,ArPhoto.ensure(File(folder,reference)),point)
+                    @Suppress("UNCHECKED_CAST")
+                    val rim=(boundary["rimPoints"] as List<List<Number>>).map {it[0].toDouble() to it[1].toDouble()}
+                    report["boundary"]=boundary
+                    try {
+                        val contour=ArContourRim.reconstruct(File(folder,reference),frames,rim)
+                        report["contour"]=contour.evidence();report["diameterMm"]=contour.geometry.radiusMm*2
+                        report["centerZmm"]=contour.geometry.center.z
+                    }catch(e:Exception) {report["contourFailure"]=e.message}
+                    try {report["scan"]=VesselScan.scan(segmenter,File(folder,reference),frames,point)}
+                    catch(e:Exception) {report["scanFailure"]=e.message}
+                }finally {segmenter.close()}
+                File(targetContext.cacheDir,"contour-replay-result.json").writeText(com.google.gson.GsonBuilder().serializeNulls().create().toJson(report))
+                output.putString("stream","Contour and complete empty-scan outcomes saved separately.\n");finish(-1,output);return
+            }
             // Empty-vessel registration scan with a recorded tap (same code path as the app).
             if(config.has("tap")) {
                 val tap=config.getJSONArray("tap");val segmenter=SamSegmenter(targetContext)

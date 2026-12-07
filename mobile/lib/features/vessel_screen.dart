@@ -234,6 +234,8 @@ class _VesselScanState extends ConsumerState<VesselScanScreen> {
                 'rimRmseMm',
                 'rimInliers',
                 'rimTiltDegrees',
+                'rimMethod',
+                'contourEvidence',
               ])
                 k: s[k],
             },
@@ -310,7 +312,8 @@ class _VesselScanState extends ConsumerState<VesselScanScreen> {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           Text(
-            '바닥 복원점 ${scan!['floorPoints']}개 · 테두리 ${scan!['rimSupportedSectors']}/12구간'
+            '바닥 복원점 ${scan!['floorPoints']}개 · '
+            '${scan!['rimMethod'] == 'circle_contour_pose_v1' ? '원형 윤곽 기준면' : '테두리 ${scan!['rimSupportedSectors']}/12구간'}'
             '${scan!['appearance'] == null ? ' · 테두리 색 정보 없음(크기로만 구분)' : ''}',
             style: const TextStyle(fontSize: 12),
           ),

@@ -203,7 +203,7 @@ object ArVessel {
      * rim plane. Floor must be observed directly (no extrapolation). Camera = reference photo intrinsics.
      */
     fun scanEmpty(width:Int,height:Int,fx:Double,fy:Double,cx:Double,cy:Double,rimInput:List<Pair<Double,Double>>,
-                  points:List<ArVolume.V>,bandFraction:Double=.016):Map<String,Any?> {
+                  points:List<ArVolume.V>,bandFraction:Double=.016,contour:ArContourGeometry.Result?=null):Map<String,Any?> {
         val rim=dropCollinear(rimInput)
         check(rim.size in 8..24 && polygonArea(rim) in .005..0.9,"RIM_AREA") {"그릇 테두리 좌표가 부족하거나 영역 크기가 부적절합니다."}
         fun xyz(u:Double,v:Double,z:Double)=ArVolume.V((u*width-cx)/fx*z,(v*height-cy)/fy*z,z)
@@ -217,20 +217,23 @@ object ArVessel {
             if(ArVolume.mask(u,v,floorRegion))floor.add(p)
             else band.sector(u,v)?.let {rimPoints.add(p);sectors.add(it)}
         }
-        check(rimPoints.size>=12&&sectors.toSet().size>=REQUIRED_SECTORS,"RIM_POINT_COUNT") {"테두리 복원 점 ${rimPoints.size}개·${sectors.toSet().size}/${RIM_SECTORS}구간(필요 12개·${REQUIRED_SECTORS}구간 이상). 그릇 위에서 휴대폰을 좌우로 천천히 움직이며 다시 촬영해 주세요."}
-        val plane=ArVolume.fitPlane(rimPoints)
+        if(contour==null)check(rimPoints.size>=12&&sectors.toSet().size>=REQUIRED_SECTORS,"RIM_POINT_COUNT") {"테두리 복원 점 ${rimPoints.size}개·${sectors.toSet().size}/${RIM_SECTORS}구간(필요 12개·${REQUIRED_SECTORS}구간 이상). 그릇 위에서 휴대폰을 좌우로 천천히 움직이며 다시 촬영해 주세요."}
+        val plane=contour?.plane ?: ArVolume.fitPlane(rimPoints)
         val tilt=Math.toDegrees(acos((-plane.normal.z).coerceIn(-1.0,1.0)))
-        check(plane.rmse<=3.0&&plane.inliers>=.8&&-plane.normal.z>=cos(Math.toRadians(10.0)),"RIM_PLANE_QUALITY") {"테두리 평면이 불안정합니다. 오차 ${number(plane.rmse)}mm(허용 3), 적합 ${number(plane.inliers*100)}%(필요 80), 기울기 ${number(tilt)}°(허용 10)."}
+        if(contour==null)check(plane.rmse<=3.0&&plane.inliers>=.8&&-plane.normal.z>=cos(Math.toRadians(10.0)),"RIM_PLANE_QUALITY") {"테두리 평면이 불안정합니다. 오차 ${number(plane.rmse)}mm(허용 3), 적합 ${number(plane.inliers*100)}%(필요 80), 기울기 ${number(tilt)}°(허용 10)."}
         val below=floor.map {-(plane.normal.dot(it)+plane.offset)}.sorted()
         val cells=floor.map {p->uv(p).let {Pair((it.first*16).toInt(),(it.second*16).toInt())}}.toSet()
-        check(below.size>=12&&cells.size>=3,"FLOOR_POINT_COUNT") {"그릇 바닥 복원 점 ${below.size}개·${cells.size}칸(필요 12개·3칸 이상). 바닥에 무늬가 없거나 이동이 부족하면 깊이를 잴 수 없습니다."}
+        check(below.size>=12&&cells.size>=3,"FLOOR_POINT_COUNT") {"${if(contour!=null)"윤곽으로 테두리 기준면은 확보했지만, " else ""}그릇 바닥 복원 점 ${below.size}개·${cells.size}칸(필요 12개·3칸 이상). 바닥이 관측되지 않아 내부 깊이를 저장하지 않았습니다."}
         fun q(f:Double)=below[((below.size-1)*f).roundToInt()]
         val depth=q(.5);val spread=q(.9)-q(.1)
         check(depth in 5.0..150.0&&spread<=15.0,"FLOOR_DEPTH") {"바닥 깊이 ${number(depth)}mm(허용 5~150), 바닥 점 편차 ${number(spread)}mm(허용 15 이하)."}
-        return mapOf("depthMm" to depth,"diameterMm" to rimDiameterMm(rim,plane,::xyz),"floorPoints" to below.size,
+        val result=mapOf("depthMm" to depth,"diameterMm" to rimDiameterMm(rim,plane,::xyz),"floorPoints" to below.size,
             "floorSpreadMm" to spread,"rimSamples" to rimPoints.size,"rimSupportedSectors" to sectors.toSet().size,
             "rimRmseMm" to plane.rmse,"rimInliers" to plane.inliers,"rimTiltDegrees" to tilt,
             "rimBandWidthPx" to width*bandFraction,"rimPoints" to rim.map {listOf(it.first,it.second)},
             "method" to "empty_multiview_floor_v1","volumeValidated" to false)
+        return if(contour==null)result+mapOf("rimMethod" to "point_cloud_plane_v1") else
+            result.filterKeys {it !in setOf("rimSamples","rimSupportedSectors","rimRmseMm","rimInliers","rimBandWidthPx")}+
+                mapOf("rimMethod" to "circle_contour_pose_v1","contourEvidence" to contour.evidence())
     }
 }

@@ -14,7 +14,7 @@ object ArMultiview {
                       val frameIds:List<String>,val tracks:Int,val baselineMm:Double,val elapsedMs:Long)
     private data class Image(val camera:ArMultiviewGeometry.Camera,val keypoints:Array<KeyPoint>,val descriptors:Mat)
     private data class Edge(val error:Double,val a:Int,val ka:Int,val b:Int,val kb:Int)
-    private fun camera(folder:File):ArMultiviewGeometry.Camera {
+    internal fun readCamera(folder:File):ArMultiviewGeometry.Camera {
         val m=JSONObject(File(folder,"metadata.json").readText())
         require(m.optString("trackingState")=="TRACKING") {"카메라 추적이 유지되지 않은 사진입니다."}
         val frame=m.getString("frameTimestampNs").toLong();val image=m.getString("cameraTimestampNs").toLong()
@@ -40,7 +40,7 @@ object ArMultiview {
             val seen=mutableSetOf<Long>()
             for(folder in folders) {
                 val image=runCatching {
-                    val c=camera(folder)
+                    val c=readCamera(folder)
                     val timestamp=JSONObject(File(folder,"metadata.json").readText()).getString("cameraTimestampNs").toLong()
                     if(!seen.add(timestamp))return@runCatching null
                     val bytes=File(folder,"camera-y.u8").readBytes()

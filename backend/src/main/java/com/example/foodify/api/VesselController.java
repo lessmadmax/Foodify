@@ -46,6 +46,21 @@ public class VesselController {
             if(e.path(key).isNumber()&&Double.isFinite(v)&&v>=0&&v<=1_000_000) evidence.put(key,v);
         }
         evidence.put("method","empty_multiview_floor_v1");evidence.put("volumeValidated",false);
+        if("circle_contour_pose_v1".equals(e.path("rimMethod").asText())) {
+            var c=e.path("contourEvidence");var contour=new LinkedHashMap<String,Object>();
+            if(!"circle_contour_pose_v1".equals(c.path("version").asText()))throw ApiError.bad("INVALID_VESSEL");
+            for(String key:List.of("frames","meanErrorPx","maxHeldoutP95Px","maxCenterChangeMm","maxDiameterChangeMm","maxNormalChangeDegrees")) {
+                double value=c.path(key).asDouble(Double.NaN);
+                if(!c.path(key).isNumber()||!Double.isFinite(value)||value<0||value>1_000_000)throw ApiError.bad("INVALID_VESSEL");
+                contour.put(key,value);
+            }
+            if(c.path("frames").asDouble()<5||c.path("frames").asDouble()>10||c.path("maxCenterChangeMm").asDouble()>5
+                ||c.path("maxHeldoutP95Px").asDouble()>3||c.path("maxNormalChangeDegrees").asDouble()>2)
+                throw ApiError.bad("INVALID_VESSEL");
+            contour.put("version","circle_contour_pose_v1");contour.put("circularRimAssumed",true);
+            contour.put("floorDepthInferred",false);contour.put("volumeValidated",false);
+            evidence.put("rimMethod","circle_contour_pose_v1");evidence.put("contourEvidence",contour);
+        } else evidence.put("rimMethod","point_cloud_plane_v1");
         String id=UUID.randomUUID().toString();
         synchronized(this) {
             Integer count=db.queryForObject("SELECT COUNT(*) FROM user_vessels WHERE member_id=?",Integer.class,p.getName());
