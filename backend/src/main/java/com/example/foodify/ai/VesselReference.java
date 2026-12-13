@@ -60,17 +60,45 @@ public final class VesselReference {
             if(input.path("rimDiameterMm").isNumber()&&diameter>=30&&diameter<=500) result.put("rimDiameterMm",diameter);
             // Older clients sent no model and used a flat bottom.
             result.put("bottomModel","paraboloid_bottom_v1".equals(input.path("bottomModel").asText())?"paraboloid_bottom_v1":"flat_bottom_approximation");
-            for(String key:List.of("rimDistanceMm","bottomDistanceMm","rimRmseMm","rimInliers","rimOffsetMm")) {
+            String rimSource=input.path("rimSource").asText("DEPTH");
+            boolean isContour="CONTOUR".equals(rimSource);
+            var measurements=isContour
+                ?List.of("rimDistanceMm","bottomDistanceMm","rimOffsetMm")
+                :List.of("rimDistanceMm","bottomDistanceMm","rimRmseMm","rimInliers","rimOffsetMm");
+            for(String key:measurements) {
                 double v=input.path(key).asDouble(Double.NaN);
                 if(!input.path(key).isNumber()||!Double.isFinite(v)||v<0||v>1200) throw ApiError.bad("INVALID_VESSEL_REFERENCE");
                 result.put(key,v);
             }
-            int count=input.path("rimSamples").asInt(0);
-            if(count<12||count>1_000_000) throw ApiError.bad("INVALID_VESSEL_REFERENCE");
-            result.put("rimSamples",count);
-            String rimSource=input.path("rimSource").asText("DEPTH");
-            result.put("rimSource",Set.of("FEATURE_POINTS","MULTIVIEW").contains(rimSource)?rimSource:"DEPTH");
-            if("MULTIVIEW".equals(rimSource)) {
+            if(!isContour) {
+                int count=input.path("rimSamples").asInt(0);
+                if(count<12||count>1_000_000) throw ApiError.bad("INVALID_VESSEL_REFERENCE");
+                result.put("rimSamples",count);
+            }
+            result.put("rimSource",Set.of("FEATURE_POINTS","MULTIVIEW","CONTOUR").contains(rimSource)?rimSource:"DEPTH");
+            if(isContour) {
+                if(!input.path("rimDiameterMm").isNumber()||!Double.isFinite(diameter)||diameter<30||diameter>500)
+                    throw ApiError.bad("INVALID_VESSEL_REFERENCE");
+                var c=input.path("contourEvidence");
+                int frames=c.path("frames").asInt(0);
+                if(!"circle_contour_pose_v1".equals(c.path("version").asText())
+                    ||!c.path("frames").isIntegralNumber()||frames<5||frames>10)
+                    throw ApiError.bad("INVALID_VESSEL_REFERENCE");
+                var evidence=new LinkedHashMap<String,Object>();
+                evidence.put("version","circle_contour_pose_v1");evidence.put("frames",frames);
+                var limits=Map.of("meanErrorPx",1.5,"maxHeldoutP95Px",3.0,"maxCenterChangeMm",5.0,
+                    "maxDiameterChangeMm",Math.max(2,diameter*.02),"maxNormalChangeDegrees",2.0);
+                for(var limit:limits.entrySet()) {
+                    var node=c.path(limit.getKey());
+                    double value=node.asDouble(Double.NaN);
+                    if(!node.isNumber()||!Double.isFinite(value)||value<0||value>limit.getValue())
+                        throw ApiError.bad("INVALID_VESSEL_REFERENCE");
+                    evidence.put(limit.getKey(),value);
+                }
+                evidence.put("circularRimAssumed",true);evidence.put("volumeValidated",false);
+                result.put("contourEvidence",evidence);
+            }
+            if(isContour||"MULTIVIEW".equals(rimSource)) {
                 var mv=input.path("multiview");
                 if(!"sift_pose_v1".equals(mv.path("version").asText())||!mv.path("frameIds").isArray()
                     ||mv.path("frameIds").size()<3||mv.path("frameIds").size()>10)
@@ -92,7 +120,7 @@ public final class VesselReference {
                 if(!Double.isFinite(baseline)||baseline<5||baseline>3000)throw ApiError.bad("INVALID_VESSEL_REFERENCE");
                 evidence.put("baselineMm",baseline);evidence.put("depthUsed",false);evidence.put("volumeValidated",false);
                 result.put("multiview",evidence);
-                result.put("rimSampling","multiview_inner_band_v1");
+                result.put("rimSampling",isContour?"circle_contour_pose_v1":"multiview_inner_band_v1");
             }
             var points=new ArrayList<List<Double>>();
             for(var p:input.path("rimPoints")) {

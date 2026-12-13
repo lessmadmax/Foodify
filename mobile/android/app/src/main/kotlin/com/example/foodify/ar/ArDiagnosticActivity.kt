@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
-/** Diagnostic collection only: no volume/weight inference and no upload. */
+/** Local capture and geometry preflight. No upload or weight-accuracy claim. */
 class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     @Volatile private var session: Session? = null
     private lateinit var surface: GLSurfaceView
@@ -52,9 +52,13 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     private var lastNewDepthTime = 0L
     private var recording: CaptureRun? = null // GL thread only
     private var lastSavedDirectory: String? = null
-    private var savingCapture = false
+    @Volatile private var savingCapture = false
+    private var qualityFailure: String? = null
+    private var trackingSince = 0L // GL thread only
     private val mealCapture get() = intent.getBooleanExtra("mealCapture", false)
     private val researchCapture get() = intent.getBooleanExtra("researchCapture", false)
+    private val capturePurpose get() = intent.getStringExtra("capturePurpose") ?: if(researchCapture) ArCaptureQuality.FOOD else ArCaptureQuality.PHOTO
+    private val measurementCapture get() = capturePurpose != ArCaptureQuality.PHOTO
     private var plainCamera = false
 
     private class CaptureRun(val directory: File, val deadline: Long) {
@@ -77,7 +81,7 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             fitsSystemWindows = true
         }
         root.addView(text(if(researchCapture) "Foodify · AR 중량 자료 수집" else if(mealCapture) "Foodify · 음식 촬영" else "Foodify · AR 깊이 진단", 19f))
-        root.addView(text(if(researchCapture) "촬영 규칙: ① 무광 평판 접시(유리·광택 접시·저울 상판 위 직접 X) ② 음식 바로 위에서 휴대폰 수평(10° 이내) ③ 촬영 중 5초 동안 좌우로 천천히 이동. 기울기 10° 이내일 때만 촬영할 수 있습니다."
+        root.addView(text(if(measurementCapture) "대상 그릇을 중앙에 두고 테두리 전체가 보이게 촬영하세요. 바로 위에서 수평(10° 이내)을 유지하며 5초 동안 천천히 옆으로 이동하세요. 저장 후 실제 기준면과 ${if(capturePurpose==ArCaptureQuality.EMPTY)"그릇 바닥" else "음식 표면"}의 복원 가능 여부를 검사합니다."
             else if(mealCapture) "음식 바로 위에서 휴대폰을 수평으로 들고 촬영을 누른 뒤 5초 동안 천천히 옆으로 움직여 주세요. 유리·광택 접시는 깊이가 잘 잡히지 않습니다."
             else "약 0.5m부터 시작해 밝은 곳에서 천천히 옆으로 이동하세요. 음식량 측정 전 실험 화면입니다.", 13f))
         status = text("카메라·AR 서비스 확인 중", 14f)
@@ -111,6 +115,9 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             root.addView(text("지도는 센서 방향입니다. 검정 깊이=미확보. 신뢰도는 오차율이 아닙니다.", 11f))
         }
         guidance = text("", 15f)
+        guidance.maxLines = 6
+        guidance.movementMethod = android.text.method.ScrollingMovementMethod()
+        guidance.isVerticalScrollBarEnabled = true
         root.addView(guidance)
         recordButton = Button(this).apply {
             text = if(mealCapture) "사진 촬영 · 5초" else "5초 진단 데이터 저장"
@@ -118,6 +125,8 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             setOnClickListener {
                 savingCapture = true
                 lastSavedDirectory = null
+                qualityFailure = null
+                guidance.text = ""
                 isEnabled = false
                 text = "천천히 이동하세요 · 수집 중"
                 surface.queueEvent {
@@ -127,7 +136,7 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             }
         }
         root.addView(recordButton)
-        root.addView(text(if(researchCapture) "사진·깊이를 S23 내부에 저장합니다. 촬영 후 음식 영역·접시 기준면과 전자저울 중량을 기록하세요." else if(mealCapture) "촬영 완료 후 대표 사진과 거리 정보를 자동으로 첨부합니다. 다음 화면에서 동의 후 분석합니다." else "사진·깊이는 앱 내부에만 저장됩니다. 서버·OpenAI 전송 없음.", 11f))
+        root.addView(text(if(measurementCapture) "기하 검사 통과 후 다음 화면으로 이동합니다. 실패 원인은 이 화면에 표시하며 중량 정확도를 보장하는 검사는 아닙니다." else if(mealCapture) "촬영 완료 후 대표 사진과 거리 정보를 자동으로 첨부합니다. 다음 화면에서 동의 후 분석합니다." else "사진·깊이는 앱 내부에만 저장됩니다. 서버·OpenAI 전송 없음.", 11f))
         val buttons = LinearLayout(this)
         if (mealCapture && !researchCapture) buttons.addView(Button(this).apply {
             text = "일반 사진으로 촬영"
@@ -206,7 +215,7 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     override fun onPause() {
         resumed = false
         if (surfaceRunning) {
-            surface.queueEvent { finishCapture("ACTIVITY_PAUSED") }
+            surface.queueEvent { finishCapture("ACTIVITY_PAUSED"); motionWindow.clear(); trackingSince=0L }
             surface.onPause() // stop GL update before pausing camera session
             session?.pause()
             surfaceRunning = false
@@ -227,7 +236,8 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             Toast.makeText(this, "데이터 저장 완료 후 돌아가 주세요.", Toast.LENGTH_SHORT).show()
             return
         }
-        setResult(RESULT_OK, Intent().putExtra("directory", lastSavedDirectory).putExtra("fallback", plainCamera))
+        setResult(RESULT_OK, Intent().putExtra("directory", lastSavedDirectory).putExtra("fallback", plainCamera)
+            .putExtra("qualityError", qualityFailure))
         super.finish()
     }
 
@@ -258,9 +268,10 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
             if (frame.camera.trackingState != TrackingState.TRACKING) {
                 val failureReason = frame.camera.trackingFailureReason.toString()
                 motionWindow.clear()
+                trackingSince = 0L
                 runOnUiThread {
                     if (!isDestroyed) {
-                        guidance.text = ""
+                        if(qualityFailure==null)guidance.text = ""
                         status.text = "추적 대기: $failureReason · 밝은 곳에서 천천히 이동하세요."
                         metrics.text = "추적이 안정되면 깊이를 표시합니다."
                         recordButton.isEnabled = false
@@ -297,70 +308,65 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
         return DepthData.pack(p.buffer, image.width, image.height, p.rowStride, p.pixelStride, bytes)
     }
 
+    private data class DepthSnapshot(val width:Int,val height:Int,val timestamp:Long,val confidenceTimestamp:Long,
+                                     val depth:ByteArray,val confidence:ByteArray,val available:Boolean)
     private fun sample(frame: Frame, now: Long) {
-        frame.acquireRawDepthImage16Bits().use { depth ->
-            frame.acquireRawDepthConfidenceImage().use { confidence ->
-                check(depth.width == confidence.width && depth.height == confidence.height)
-                val d = planeBytes(depth, 2)
-                val c = planeBytes(confidence, 1)
-                val stats = DepthData.stats(d, c)
-                val fresh = depth.timestamp != lastDepthTimestamp
-                if (fresh) lastNewDepthTime = now
-                lastDepthTimestamp = depth.timestamp
-                val centerUv = FloatArray(2)
-                frame.transformCoordinates2d(Coordinates2d.VIEW_NORMALIZED, floatArrayOf(.5f,.5f),
-                    Coordinates2d.TEXTURE_NORMALIZED, centerUv)
-                val cx = (centerUv[0] * depth.width).toInt()
-                val cy = (centerUv[1] * depth.height).toInt()
-                val index = if (cx in 0 until depth.width && cy in 0 until depth.height) cy * depth.width + cx else -1
-                val center = if (index >= 0 && (c[index].toInt() and 255) >= DepthData.CONFIDENCE_THRESHOLD)
-                    DepthData.millimetres(d,index).takeIf { it > 0 } else null
-                val planes = session!!.getAllTrackables(Plane::class.java).count { it.trackingState == TrackingState.TRACKING && it.subsumedBy == null }
-                val depthBitmap = depthBitmap(d, depth.width, depth.height)
-                val colors = IntArray(c.size) { i -> val value = c[i].toInt() and 255; Color.rgb(value,value,value) }
-                val confidenceBitmap = Bitmap.createBitmap(colors,depth.width,depth.height,Bitmap.Config.ARGB_8888)
-                val pose = frame.camera.pose
-                val tilt = ArGuidance.tiltDegrees(pose.zAxis)
-                motionWindow.add(now, pose.translation)
-                val speed = motionWindow.speed()
-                val run = recording
-                val advice = ArGuidance.advise(tilt, speed, recording = run != null)
-                if (run != null && run.count < 10 && now - run.lastSampleTime >= 500 &&
-                    depth.timestamp != run.lastTimestamp && stats.valid > 0) {
-                    try {
-                        capture(frame, depth, confidence.timestamp, d, c, stats, run, tilt, speed, advice)
-                        run.lastTimestamp = depth.timestamp
-                        run.lastSampleTime = now
-                    } catch (_: NotYetAvailableException) { /* wait for a matching CPU image */ }
+        if(trackingSince==0L)trackingSince=now
+        val pose=frame.camera.pose
+        val tilt=ArGuidance.tiltDegrees(pose.zAxis)
+        motionWindow.add(now,pose.translation)
+        val speed=motionWindow.speed()
+        val run=recording
+        val advice=ArGuidance.advise(tilt,speed,recording=run!=null)
+        val snapshot=try {
+            frame.acquireRawDepthImage16Bits().use {depth->
+                frame.acquireRawDepthConfidenceImage().use {confidence->
+                    check(depth.width==confidence.width&&depth.height==confidence.height)
+                    DepthSnapshot(depth.width,depth.height,depth.timestamp,confidence.timestamp,planeBytes(depth,2),planeBytes(confidence,1),true)
                 }
-                var centerPoints=0;var centerValid=0
-                for(yy in maxOf(0,cy-depth.height/10)..minOf(depth.height-1,cy+depth.height/10))for(xx in maxOf(0,cx-depth.width/10)..minOf(depth.width-1,cx+depth.width/10)) {
-                    centerPoints++;val ii=yy*depth.width+xx
-                    if(DepthData.millimetres(d,ii)>0 && (c[ii].toInt() and 255)>=128)centerValid++
+            }
+        }catch(e:NotYetAvailableException) {
+            if(!measurementCapture)throw e
+            // MVS can use fresh RGB/poses without raw depth; zero placeholders are explicitly unavailable.
+            DepthSnapshot(2,2,0,0,ByteArray(8),ByteArray(4),false)
+        }
+        val d=snapshot.depth;val c=snapshot.confidence
+        val stats=DepthData.stats(d,c)
+        val fresh=snapshot.available&&snapshot.timestamp!=lastDepthTimestamp
+        if(fresh)lastNewDepthTime=now
+        lastDepthTimestamp=snapshot.timestamp
+        val collectionReady=now-trackingSince>=1000&&ArCapturePolicy.maySave(tilt,speed)
+        if(run!=null&&run.count<10&&now-run.lastSampleTime>=500&&
+            (if(measurementCapture)collectionReady else snapshot.available&&stats.valid>0&&snapshot.timestamp!=run.lastTimestamp)) {
+            try {
+                if(capture(frame,snapshot,stats,run,tilt,speed,advice)) {
+                    if(!measurementCapture)run.lastTimestamp=snapshot.timestamp
+                    run.lastSampleTime=now
                 }
-                val centerHint=if(centerValid==0) "중앙 깊이 부족 · 대상을 중앙에 두고 밝은 곳에서 천천히 옆으로 움직이세요." else "중앙 주변 유효 깊이 $centerValid/$centerPoints · 촬영 후 음식 영역 품질을 확인합니다."
-                val message = centerHint+"\n"+String.format(Locale.KOREA,
-                    "중앙 깊이(Z): %s · 평면 %d개\n유효 %.1f%% · 신뢰도 ≥128 %.1f%% · %d×%d\n새 깊이 이후 %dms · %s",
-                    center?.let { "$it mm" } ?: "미확보", planes,
-                    100.0*stats.valid/stats.total, 100.0*stats.confident/stats.total,
-                    depth.width,depth.height, now-lastNewDepthTime, if(fresh) "새 데이터" else "이전 깊이 재투영")
-                val speedText = speed?.let { String.format(Locale.KOREA, "%.1f cm/s", it * 100) } ?: "측정 중"
-                val guidanceText = if (advice.messages.isEmpty())
-                    String.format(Locale.KOREA, "✓ 기울기 %.0f° · 이동 %s", tilt, speedText)
-                else advice.messages.joinToString("\n")
-                // Research data must follow the capture rule; normal meal capture only warns.
-                val tiltGate = !researchCapture || advice.tiltOk
-                runOnUiThread {
-                    if (!isDestroyed && resumed) {
-                        status.text = "추적 정상 · 거리·부피 정확도 검증 전"
-                        metrics.text = message
-                        guidance.text = guidanceText
-                        guidance.setTextColor(if (advice.messages.isEmpty()) Color.rgb(120, 220, 120) else Color.rgb(255, 200, 80))
-                        depthView.setImageBitmap(depthBitmap)
-                        confidenceView.setImageBitmap(confidenceBitmap)
-                        if (run == null && recordButton.text != "파일 저장 중…") recordButton.isEnabled = stats.valid > 0 && tiltGate
-                    }
+            }catch(_:NotYetAvailableException) { /* next matching CPU image */ }
+        }
+        val points=runCatching {frame.acquirePointCloud().use {it.points.remaining()/4}}.getOrDefault(0)
+        val message=String.format(Locale.KOREA,
+            "AR 추적점 %d개 · 저장 %d/10장\n원본 깊이 %s · 신뢰도 ≥128 %.1f%%\n%s",
+            points,run?.count?:0,if(snapshot.available)"확보" else "미확보 (사진 복원 검사 사용)",
+            100.0*stats.confident/stats.total,
+            if(points<12)"추적점 부족 주의 · 기준면/대상 복원 검사를 통과해야 합니다." else "배경의 점만으로 촬영 성공을 판정하지 않습니다.")
+        val speedText=speed?.let {String.format(Locale.KOREA,"%.1f cm/s",it*100)}?:"확인 중"
+        val hint=if(advice.messages.isEmpty())"기울기 ${"%.0f".format(tilt)}° · 이동 $speedText" else advice.messages.joinToString("\n")
+        val bitmap=depthBitmap(d,snapshot.width,snapshot.height)
+        val confidenceBitmap=Bitmap.createBitmap(IntArray(c.size) {i->val v=c[i].toInt() and 255;Color.rgb(v,v,v)},snapshot.width,snapshot.height,Bitmap.Config.ARGB_8888)
+        runOnUiThread {
+            if(!isDestroyed&&resumed) {
+                if(qualityFailure==null)status.text=if(savingCapture&&run==null)"기준면·대상 복원 검사 중…" else "카메라 추적 중 · 측정 가능 여부는 별도 검사"
+                metrics.text=message
+                if(qualityFailure==null) {
+                    guidance.text=hint
+                    guidance.setTextColor(if(advice.messages.isEmpty())Color.rgb(120,220,120)else Color.rgb(255,200,80))
                 }
+                depthView.setImageBitmap(bitmap);confidenceView.setImageBitmap(confidenceBitmap)
+                if(!savingCapture)recordButton.isEnabled=if(measurementCapture)
+                    now-trackingSince>=1000&&advice.tiltOk&&advice.motion!=ArGuidance.Motion.FAST
+                    else stats.valid>0
             }
         }
     }
@@ -375,11 +381,13 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     @Suppress("DEPRECATION")
-    private fun capture(frame: Frame, depth: Image, confidenceTimestamp: Long, d: ByteArray, c: ByteArray,
+    private fun capture(frame: Frame, depth: DepthSnapshot,
                         stats: DepthData.Stats, run: CaptureRun, tilt: Double, speed: Double?,
-                        advice: ArGuidance.Advice) {
+                        advice: ArGuidance.Advice):Boolean {
         frame.acquireCameraImage().use { cameraImage ->
-            val files = linkedMapOf("depth.u16le" to d, "confidence.u8" to c)
+            if(measurementCapture&&(cameraImage.timestamp==run.lastTimestamp||
+                kotlin.math.abs(frame.timestamp.toDouble()-cameraImage.timestamp)/1e6>50))return false
+            val files = linkedMapOf("depth.u16le" to depth.depth, "confidence.u8" to depth.confidence)
             var fullTimestamp:Long?=null
             var fullWidth:Int?=null;var fullHeight:Int?=null
             var fullError:String?=null
@@ -433,7 +441,8 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
                 .put("pointCloudError",pointError ?: JSONObject.NULL)
                 .put("frameTimestampNs",frame.timestamp.toString())
                 .put("depthTimestampNs",depth.timestamp.toString())
-                .put("confidenceTimestampNs",confidenceTimestamp.toString())
+                .put("confidenceTimestampNs",depth.confidenceTimestamp.toString())
+                .put("rawDepthAvailable",depth.available)
                 .put("cameraTimestampNs",cameraImage.timestamp.toString())
                 .put("displayRotation",windowManager.defaultDisplay.rotation)
                 .put("viewportWidth",viewportWidth).put("viewportHeight",viewportHeight)
@@ -458,6 +467,7 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
                 .put("cameraSpeedMps",speed ?: JSONObject.NULL)
                 .put("guidanceTiltOk",advice.tiltOk)
                 .put("guidanceMotion",advice.motion.name)
+            if(measurementCapture)run.lastTimestamp=cameraImage.timestamp
             run.tilts.add(tilt); run.speeds.add(speed)
             val name = "frame-%02d".format(Locale.ROOT,run.count++)
             writer.execute {
@@ -473,42 +483,58 @@ class ArDiagnosticActivity : Activity(), GLSurfaceView.Renderer {
                 } catch(e: Exception) { run.failure = e.message ?: e.javaClass.simpleName }
             }
         }
+        return true
     }
 
     private fun finishCapture(reason: String) {
-        val run = recording ?: return
-        recording = null
-        val tilts = run.tilts.toList()
-        val motions = run.speeds.map { ArGuidance.motion(it) }
-        runOnUiThread { if(!isDestroyed) { recordButton.text = "파일 저장 중…"; recordButton.isEnabled = false } }
+        val run=recording?:return
+        recording=null
+        val tilts=run.tilts.toList()
+        val motions=run.speeds.map {ArGuidance.motion(it)}
+        runOnUiThread {if(!isDestroyed) {recordButton.text="기준면·대상 검사 중…";recordButton.isEnabled=false}}
         writer.execute {
+            var quality:Map<String,Any?> = mapOf("version" to ArCapturePolicy.VERSION,"status" to "NOT_REQUIRED","purpose" to capturePurpose)
             try {
                 run.directory.mkdirs()
+                if(measurementCapture) {
+                    try {
+                        require(reason=="DURATION_COMPLETE"&&run.failure==null) {"[CAPTURE_INTERRUPTED] 촬영 또는 저장이 중단되었습니다. ${run.failure.orEmpty()}"}
+                        val segmenter=SamSegmenter(applicationContext)
+                        try {quality=ArCaptureQuality.inspect(run.directory,capturePurpose,segmenter)}finally {segmenter.close()}
+                    }catch(e:Exception) {
+                        run.failure=e.message?:e.javaClass.simpleName
+                        quality=mapOf("version" to ArCapturePolicy.VERSION,"status" to "FAIL","purpose" to capturePurpose,"reason" to run.failure)
+                    }
+                }
                 File(run.directory,"session.json").writeText(JSONObject()
-                    .put("schemaVersion",1).put("stopReason",reason)
+                    .put("schemaVersion",2).put("stopReason",reason)
                     .put("attemptedFrames",run.count).put("savedFrames",run.saved)
-                    .put("error",run.failure ?: JSONObject.NULL)
-                    .put("device",android.os.Build.MODEL)
-                    .put("createdAtEpochMs",System.currentTimeMillis())
-                    .put("guidanceVersion",ArGuidance.VERSION)
-                    .put("maxTiltDegrees",tilts.maxOrNull() ?: JSONObject.NULL)
-                    .put("framesWithinTilt",tilts.count { it <= ArGuidance.MAX_TILT_DEGREES })
-                    .put("framesMotionOk",motions.count { it == ArGuidance.Motion.OK })
-                    .put("framesStill",motions.count { it == ArGuidance.Motion.STILL })
-                    .put("framesFast",motions.count { it == ArGuidance.Motion.FAST })
+                    .put("error",run.failure?:JSONObject.NULL)
+                    .put("device",android.os.Build.MODEL).put("createdAtEpochMs",System.currentTimeMillis())
+                    .put("guidanceVersion",ArGuidance.VERSION).put("captureQuality",JSONObject(quality))
+                    .put("maxTiltDegrees",tilts.maxOrNull()?:JSONObject.NULL)
+                    .put("framesWithinTilt",tilts.count {it<=ArGuidance.MAX_TILT_DEGREES})
+                    .put("framesMotionOk",motions.count {it==ArGuidance.Motion.OK})
+                    .put("framesStill",motions.count {it==ArGuidance.Motion.STILL})
+                    .put("framesFast",motions.count {it==ArGuidance.Motion.FAST})
                     .put("volumeValidated",false).toString(2))
-            } catch(e: Exception) { run.failure = e.javaClass.simpleName }
+            }catch(e:Exception) {run.failure=e.message?:e.javaClass.simpleName}
             runOnUiThread {
                 if(!isDestroyed) {
-                    savingCapture = false
-                    lastSavedDirectory = run.directory.name
-                    recordButton.text = if(mealCapture) "다시 촬영 · 5초" else "5초 진단 데이터 저장"
-                    recordButton.isEnabled = resumed && run.failure == null
-                    Toast.makeText(this,
-                        if(run.failure != null) "저장 오류: ${run.failure}"
-                        else if(run.saved == 0) "새 깊이를 확보하지 못했습니다. 밝은 곳에서 다시 촬영하세요."
-                        else "진단 ${run.saved}프레임 저장 완료", Toast.LENGTH_LONG).show()
-                    if (mealCapture && resumed) finish()
+                    savingCapture=false
+                    val success=run.failure==null&&run.saved>0&&(!measurementCapture||ArCapturePolicy.exportable(quality,capturePurpose))
+                    lastSavedDirectory=if(success)run.directory.name else null
+                    qualityFailure=if(success)null else run.failure?:"[CAPTURE_FRAMES] 촬영 사진을 저장하지 못했습니다."
+                    recordButton.text=if(mealCapture)"다시 촬영 · 5초"else "5초 진단 데이터 저장"
+                    recordButton.isEnabled=false // next live tracking sample determines readiness
+                    if(!success) {
+                        status.text="측정용 촬영 품질 검사 실패"
+                        guidance.text="${qualityFailure}\n다시 촬영하거나 돌아가기를 눌러 주세요."
+                        guidance.setTextColor(Color.rgb(255,200,80))
+                    } else {
+                        Toast.makeText(this,if(measurementCapture)"기하 검사 통과"else "${run.saved}프레임 저장 완료",Toast.LENGTH_LONG).show()
+                        if(mealCapture&&resumed)finish()
+                    }
                 }
             }
         }

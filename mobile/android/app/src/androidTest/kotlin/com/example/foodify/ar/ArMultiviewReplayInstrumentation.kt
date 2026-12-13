@@ -15,8 +15,38 @@ class ArMultiviewReplayInstrumentation:Instrumentation() {
             val session=config.getString("session")
             require(session.matches(Regex("[a-fA-F0-9-]{36}")))
             val reference=config.getString("reference");require(reference.matches(Regex("frame-[0-9]{2}")))
-            val folder=File(targetContext.filesDir,"ar-diagnostics/$session")
+            val sourceFolder=File(targetContext.filesDir,"ar-diagnostics/$session")
+            val folder=if(config.optBoolean("contourReview")) {
+                File(targetContext.cacheDir,"contour-review/${System.nanoTime()}/$session").also {require(sourceFolder.copyRecursively(it,overwrite=false))}
+            }else sourceFolder
             val frames=folder.listFiles().orEmpty().filter {it.isDirectory&&it.name.matches(Regex("frame-[0-9]{2}"))}.sortedBy {it.name}.take(10)
+            if(config.has("captureQualityPurpose")) {
+                // Preflight may create analysis.jpg; replay only a cache copy, never original captures.
+                val copyRoot=File(targetContext.cacheDir,"capture-quality-replay/${System.nanoTime()}")
+                val copy=File(copyRoot,session)
+                require(folder.copyRecursively(copy,overwrite=false))
+                val segmenter=SamSegmenter(targetContext)
+                val report=linkedMapOf<String,Any?>("session" to session,"apiCalls" to 0)
+                report["unreviewedExportRejected"]=runCatching {ArCaptureExport.export(copyRoot,session,ArCaptureQuality.EMPTY)}.isFailure
+                val preflightStarted=System.nanoTime()
+                try {
+                    val purpose=ArCaptureQuality.purpose(config.getString("captureQualityPurpose"))
+                    val quality=ArCaptureQuality.inspect(copy,purpose,segmenter)
+                    report["preflightElapsedMs"]=(System.nanoTime()-preflightStarted)/1_000_000
+                    report["quality"]=quality
+                    val metadata=JSONObject(File(copy,"session.json").readText()).put("error",JSONObject.NULL).put("captureQuality",JSONObject(quality))
+                    File(copy,"session.json").writeText(metadata.toString())
+                    val exported=ArCaptureExport.export(copyRoot,session,purpose)
+                    report["reviewedExportSucceeded"]=File(exported["path"] as String).parentFile!!.name==quality["referenceFrame"]
+                    report["status"]="PASS"
+                }catch(e:Exception) {
+                    report.putIfAbsent("preflightElapsedMs",(System.nanoTime()-preflightStarted)/1_000_000)
+                    report["status"]="FAIL";report["reason"]=e.message
+                }
+                finally {segmenter.close()}
+                File(targetContext.cacheDir,"capture-quality-replay-result.json").writeText(com.google.gson.GsonBuilder().serializeNulls().create().toJson(report))
+                output.putString("stream","Capture-quality preflight outcome saved.\n");finish(-1,output);return
+            }
             if(config.optBoolean("contourReview")) {
                 val segmenter=SamSegmenter(targetContext);val report=linkedMapOf<String,Any?>("session" to session,"reference" to reference,"apiCalls" to 0,"volumeValidated" to false)
                 try {
@@ -25,6 +55,7 @@ class ArMultiviewReplayInstrumentation:Instrumentation() {
                     @Suppress("UNCHECKED_CAST")
                     val rim=(boundary["rimPoints"] as List<List<Number>>).map {it[0].toDouble() to it[1].toDouble()}
                     report["boundary"]=boundary
+                    if(config.optBoolean("edgeReview"))report["edgeReview"]=ArContourRim.reviewOuterEdges(File(folder,reference),rim)
                     try {
                         val contour=ArContourRim.reconstruct(File(folder,reference),frames,rim)
                         report["contour"]=contour.evidence();report["diameterMm"]=contour.geometry.radiusMm*2

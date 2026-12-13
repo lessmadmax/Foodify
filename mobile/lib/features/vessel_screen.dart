@@ -157,26 +157,16 @@ class _VesselScanState extends ConsumerState<VesselScanScreen> {
   }
 
   Future<void> capture() async {
-    String? frame;
-    try {
-      final captured = await ArCapabilities.captureMeal(research: true);
-      final path = captured?['path'];
-      if (path is String) frame = File(path).parent.path;
-    } catch (_) {
-      // Quality gate failed: use the newest session's first frame below.
+    final captured = await ArCapabilities.captureMeal(
+      research: true,
+      purpose: 'empty_vessel',
+    );
+    if (captured == null) {
+      return; // Cancellation never reopens an older capture.
     }
-    if (frame == null) {
-      final sessions = await channel.invokeMethod('sessions') as List;
-      if (sessions.isNotEmpty) {
-        final frames =
-            await channel.invokeMethod('frames', {
-                  'session': (sessions.first as Map)['id'],
-                })
-                as List;
-        if (frames.isNotEmpty) frame = (frames.first as Map)['path'] as String;
-      }
-    }
-    if (frame == null) throw StateError('촬영 자료를 확인하지 못했습니다. 다시 촬영해 주세요.');
+    final path = captured['path'];
+    if (path is! String) throw StateError('촬영 자료를 확인하지 못했습니다. 다시 촬영해 주세요.');
+    final frame = File(path).parent.path;
     final data = Map<String, dynamic>.from(
       await channel.invokeMethod('prepare', {'framePath': frame}) as Map,
     );

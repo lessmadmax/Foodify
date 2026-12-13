@@ -56,4 +56,21 @@ class VesselReferenceTest {
         input.put("rimDistanceMm",Double.NaN);
         assertThrows(RuntimeException.class,()->VesselReference.measurement(input));
     }
+    @Test void contourReferenceRequiresStabilityEvidenceInsteadOfPointStatistics() {
+        var input=(com.fasterxml.jackson.databind.node.ObjectNode)json.read("""
+            {"vesselType":"flat_plate","applied":true,"rimSource":"CONTOUR",
+             "rimDiameterMm":180,"rimDistanceMm":300,"bottomDistanceMm":308,"rimOffsetMm":300,
+             "contourEvidence":{"version":"circle_contour_pose_v1","frames":6,"meanErrorPx":0.5,
+              "maxHeldoutP95Px":1.2,"maxCenterChangeMm":0.8,"maxDiameterChangeMm":0.2,"maxNormalChangeDegrees":0.4},
+             "multiview":{"version":"sift_pose_v1","frameIds":["frame-00","frame-01","frame-02"],
+              "stableTracks":100,"uniquePoints":80,"baselineMm":40,"elapsedMs":500}}
+            """);
+        input.set("rimPoints",new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(
+            VesselReference.normalize(json.read(detection("flat_plate","high"))).get("rimPoints")));
+        var stored=VesselReference.measurement(input);
+        assertEquals("CONTOUR",stored.get("rimSource"));
+        assertFalse(stored.containsKey("rimSamples"));
+        ((com.fasterxml.jackson.databind.node.ObjectNode)input.get("contourEvidence")).put("maxHeldoutP95Px",3.1);
+        assertThrows(RuntimeException.class,()->VesselReference.measurement(input));
+    }
 }

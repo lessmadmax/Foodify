@@ -70,18 +70,16 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
   }
 
   Future<void> capture() async {
-    String? frame;
-    try {
-      final captured = await ArCapabilities.captureMeal(research: true);
-      final path = captured?['path'];
-      if (path is String) frame = File(path).parent.path;
-    } catch (_) {
-      // Export quality gate failed: fall back to the best frame of the newest session below.
+    final captured = await ArCapabilities.captureMeal(
+      research: true,
+      purpose: 'food_measurement',
+    );
+    if (captured == null) {
+      return; // Cancellation never reopens an older capture.
     }
-    frame ??= await bestFrameOfLatestSession();
-    if (frame == null) {
-      throw StateError('AR 촬영 자료를 확인하지 못했습니다. 밝은 곳에서 다시 촬영해 주세요.');
-    }
+    final path = captured['path'];
+    if (path is! String) throw StateError('촬영 자료를 확인하지 못했습니다. 다시 촬영해 주세요.');
+    final frame = File(path).parent.path;
     final data = Map<String, dynamic>.from(
       await channel.invokeMethod('prepare', {'framePath': frame}) as Map,
     );
@@ -212,25 +210,6 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
       foodRegion = {...foodRegion!, 'reviewed': true};
     });
     await estimate();
-  }
-
-  Future<String?> bestFrameOfLatestSession() async {
-    final sessions = (await channel.invokeMethod('sessions') as List)
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .toList();
-    if (sessions.isEmpty) return null;
-    final frames =
-        (await channel.invokeMethod('frames', {'session': sessions.first['id']})
-                as List)
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
-    if (frames.isEmpty) return null;
-    frames.sort(
-      (a, b) => ((b['confidentFraction'] as num?) ?? 0).compareTo(
-        (a['confidentFraction'] as num?) ?? 0,
-      ),
-    );
-    return frames.first['path'] as String;
   }
 
   Future<void> editRegion(bool base) async {
@@ -447,6 +426,10 @@ class _ArWeightScreenState extends State<ArWeightScreen> {
       '여러 사진으로 접시 기준면을 복원하고 그릇 종류별 기본 깊이로 바닥을 추정했습니다.',
     'multiview_rim_registered_depth' =>
       '여러 사진으로 접시 기준면을 복원하고 등록한 그릇의 측정 깊이로 바닥을 추정했습니다.',
+    'contour_rim_default_depth' =>
+      '여러 사진의 그릇 테두리로 기준면을 복원하고 종류별 기본 깊이로 바닥을 추정했습니다.',
+    'contour_rim_registered_depth' =>
+      '여러 사진의 그릇 테두리로 기준면을 복원하고 등록한 그릇의 측정 깊이로 바닥을 추정했습니다.',
     'vessel_rim_registered_depth' => '등록한 그릇의 측정 깊이로 바닥을 추정했습니다.',
     _ => null,
   };

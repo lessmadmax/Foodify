@@ -21,7 +21,6 @@ class ArResearchBridge(private val activity:Activity,messenger:BinaryMessenger) 
     /** MobileSAM, loaded on first automatic outline. */
     private val segmenterInit=lazy { SamSegmenter(activity) }
     private val segmenter by segmenterInit
-    private var multiviewCache:Pair<String,ArMultiview.Result>?=null
     @Volatile private var closed=false
     init {
         channel.setMethodCallHandler { call,result ->
@@ -143,18 +142,27 @@ class ArResearchBridge(private val activity:Activity,messenger:BinaryMessenger) 
                     "[FOOD_SURFACE_MISSING] 기준면은 확보했으나 음식 높이를 확보하지 못했습니다."
                 }catch(e:Exception) {e.message ?: "기존 AR 기준면 계산 실패"}
                 try {
-                    // Cache geometry only, not regions or measurements. A changed food mask is re-evaluated.
-                    val key=f.canonicalPath+siblings.joinToString {folder->
-                        listOf("metadata.json","camera-y.u8").joinToString {name->
-                            val file=File(folder,name);"${file.path}:${file.length()}:${file.lastModified()}"}}
-                    val reconstruction=multiviewCache?.takeIf {it.first==key}?.second
-                        ?: ArMultiview.reconstruct(f,siblings).also {multiviewCache=key to it}
+                    val geometry=ArFoodGeometry.forFrames(siblings)
+                    val reconstruction=geometry.reconstruct(f)
                     val c=reconstruction.camera
                     val m=JSONObject(File(f,"metadata.json").readText())
                     val corners=doubleArrayOf(0.0,0.0,1.0,0.0,0.0,1.0,1.0,1.0)
                     val photoFrame=ArVolume.Frame(2,2,IntArray(4),IntArray(4),c.width,c.height,c.fx,c.fy,c.cx,c.cy,
                         corners,corners,true,m.getString("frameTimestampNs").toLong(),0,0,m.getString("cameraTimestampNs").toLong())
-                    val result=ArVessel.scale(photoFrame,food,detection,reconstructed=reconstruction.points)
+                    val result=try {
+                        val measured=ArVessel.scale(photoFrame,food,detection,reconstructed=reconstruction.points)
+                        require(measured["measuredHeightCm"] is Number) {"[FOOD_SURFACE_MISSING] 음식 높이를 확보하지 못했습니다."}
+                        measured
+                    }catch(pointFailure:IllegalArgumentException) {
+                        try {
+                            val contour=geometry.rim(f,detection.rim,food)
+                            val measured=ArVessel.scale(photoFrame,food,detection,reconstructed=reconstruction.points,contour=contour.geometry)
+                            require(measured["measuredHeightCm"] is Number) {"[FOOD_SURFACE_MISSING] 윤곽 기준면은 확보했으나 음식 높이를 확보하지 못했습니다."}
+                            measured
+                        }catch(e:Exception) {
+                            throw IllegalArgumentException("${pointFailure.message}\n윤곽 복원: ${e.message}",e)
+                        }
+                    }
                     val provenance=(result["vesselReference"] as Map<*,*>).entries.associate {it.key.toString() to it.value}+
                         mapOf("multiview" to mapOf("version" to "sift_pose_v1","frameIds" to reconstruction.frameIds,
                             "stableTracks" to reconstruction.tracks,"uniquePoints" to reconstruction.points.size,

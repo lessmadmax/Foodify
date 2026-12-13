@@ -9,6 +9,7 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
           expect(call.method, 'captureMeal');
+          expect(call.arguments['purpose'], 'photo');
           return {
             'path': '/photo.jpg',
             'captureInfo': '{"method":"ar_assisted_photo"}',

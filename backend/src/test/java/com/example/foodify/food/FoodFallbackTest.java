@@ -239,6 +239,26 @@ class FoodFallbackTest {
         var spoofed=meals.update("ah-user","ah-meal",3,json.read("[{\"name\":\"김치볶음밥\",\"foodId\":\"rice\",\"arMeasurement\":{\"method\":\"AREA_HEIGHT\",\"areaCm2\":20,\"heightCm\":1.2,\"heightMethod\":\"SCALE\"}}]"));
         assertThat(((com.fasterxml.jackson.databind.JsonNode)spoofed.get("items")).get(0).path("weightMeasurement").path("heightMethod").asText()).isEqualTo("AI");
     }
+    @Test void dryCerealUsesItsOwnDensityForPreviewAndSaveWithoutCatalogMatch() {
+        assertThat(DensityGroups.of("곡류, 서류 제품","콘플레이크").id()).isEqualTo("CEREAL");
+        assertThat(DensityGroups.of("유제품류 및 빙과류","시리얼 우유").id()).isEqualTo("DRINK");
+        assertThat(DensityGroups.of("빵 및 과자류","그래놀라바").id()).isEqualTo("BAKERY");
+        var preview=meals.areaHeightPreview("시리얼","",140.42886848882856,3.049315266797065);
+        assertThat(preview.get("foodId")).isEqualTo("");
+        assertThat(preview.get("volumeMl")).isEqualTo(428.2);
+        assertThat((BigDecimal)preview.get("grams")).isEqualByComparingTo("89.9");
+        assertThat((BigDecimal)preview.get("densityGPerMl")).isEqualByComparingTo("0.210");
+        db.update("INSERT INTO members(id,email,password_hash,goals,created_at) VALUES('cereal-user','cereal@test.invalid','unused','{}',0)");
+        db.update("INSERT INTO meals VALUES('cereal-meal','cereal-user','test',0,'INCOMPLETE',0,'[]','{}',0)");
+        var result=meals.update("cereal-user","cereal-meal",0,json.read("""
+            [{"name":"시리얼","foodId":"","arMeasurement":{"method":"AREA_HEIGHT",
+              "areaCm2":140.42886848882856,"heightCm":3.049315266797065}}]
+            """));
+        var item=((com.fasterxml.jackson.databind.JsonNode)result.get("items")).get(0);
+        assertThat(item.path("grams").decimalValue()).isEqualByComparingTo("89.9");
+        assertThat(item.path("weightMeasurement").path("densityGroup").asText()).isEqualTo("CEREAL");
+        assertThat(item.path("weightMeasurement").path("densitySource").asText()).isEqualTo("Foodify 시리얼 밀도 설정값");
+    }
     @Test void explicitSaveUpgradesOldServerMarkedFallbackButNotManualSelection() {
         db.update("INSERT INTO members(id,email,password_hash,goals,created_at) VALUES('category-user','category@test.invalid','unused','{}',0)");
         String previous="[{\"name\":\"무청김치\",\"grams\":50,\"foodId\":\"a\",\"source\":{\"matchType\":\"CATEGORY_FALLBACK\"}}]";

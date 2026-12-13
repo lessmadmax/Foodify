@@ -65,8 +65,10 @@ object ArVessel {
         return p
     }
     fun scale(f:ArVolume.Frame,food:List<List<Pair<Double,Double>>>,input:Detection,
-              features:List<ArVolume.V> = emptyList(),reconstructed:List<ArVolume.V>?=null):Map<String,Any?> {
-        val d=input.copy(rim=dropCollinear(input.rim))
+              features:List<ArVolume.V> = emptyList(),reconstructed:List<ArVolume.V>?=null,geometryOnly:Boolean=false,
+              contour:ArContourGeometry.Result?=null):Map<String,Any?> {
+        require(contour==null||reconstructed!=null) { "윤곽 기준면에는 별도로 관측한 음식 표면이 필요합니다." }
+        val d=input.copy(rim=dropCollinear(contour?.boundary() ?: input.rim))
         check(eligible(d),"VESSEL_INPUT") {"그릇 판별 또는 테두리 입력이 조건에 맞지 않습니다. 종류=${d.type}, 확신=${d.confidence}, 테두리 좌표=${d.rim.size}개(필요 8~24개)."}
         check(f.tracking,"AR_TRACKING") {"촬영 프레임에서 AR 위치 추적이 유지되지 않았습니다. 주변을 천천히 비춘 뒤 다시 촬영해 주세요."}
         check(f.width*f.height==f.depth.size && f.depth.size==f.confidence.size && f.fx>0 && f.fy>0,"FRAME_DATA") {"깊이 영상 크기 또는 카메라 보정 정보가 올바르지 않습니다. 깊이=${f.depth.size}개, 신뢰도=${f.confidence.size}개, 영상=${f.width}×${f.height}."}
@@ -103,7 +105,7 @@ object ArVessel {
             if(!listOf(p.x,p.y,p.z).all {it.isFinite()}||p.z !in 100.0..3000.0)continue
             val (u,v)=uv(p)
             if(ArVolume.mask(u,v,food))foodPoints.add(p)
-            else band.sector(u,v)?.let {k->rimPoints.add(p);rimSupport.add(k);rimSectors.add(k)}
+            else if(contour==null)band.sector(u,v)?.let {k->rimPoints.add(p);rimSupport.add(k);rimSectors.add(k)}
         }
         var rimSource=if(reconstructed==null)"DEPTH" else "MULTIVIEW"
         val depthCount=rimPoints.size;val depthSupport=rimSupport.size
@@ -117,9 +119,11 @@ object ArVessel {
         }
         val supportDetails=if(reconstructed==null)"깊이 점 ${depthCount}개·테두리 ${depthSupport}/${RIM_SECTORS}구간(깊이 우선 사용 조건: 20개 이상·${requiredSupport}구간 이상). 현재 ${if(rimSource=="DEPTH")"깊이" else "특징점"} ${rimPoints.size}개·${rimSupport.size}/${RIM_SECTORS}구간(최종 필요: 12개 이상·${requiredSupport}구간 이상). 경계선 전체의 그릇 안쪽 띠 너비=${number(f.imageWidth*bandFraction)}픽셀, 깊이 신뢰도 기준=128/255 이상."
             else "다중 사진 복원 점 ${rimPoints.size}개·테두리 ${rimSupport.size}/${RIM_SECTORS}구간(필요 12개 이상·${requiredSupport}구간 이상), 그릇 안쪽 띠 너비=${number(f.imageWidth*bandFraction)}픽셀. 원본 깊이·ARCore 특징점은 사용하지 않았습니다."
-        check(rimPoints.size>=12,"RIM_POINT_COUNT") {"테두리 주변의 믿을 수 있는 AR 점이 부족합니다.\n$supportDetails\n사진의 경계선 검출과 실제 높이 관측은 별개입니다. 그릇 전체가 보이게 하고 주변을 천천히 비춘 뒤 촬영해 주세요."}
-        check(rimSupport.size>=requiredSupport,"RIM_POINT_SPREAD") {"AR 점이 테두리 일부에만 몰려 기준면을 정할 수 없습니다.\n$supportDetails"}
-        val plane=try {ArVolume.fitPlane(rimPoints)} catch(e:IllegalArgumentException) {
+        if(contour==null) {
+            check(rimPoints.size>=12,"RIM_POINT_COUNT") {"테두리 주변의 믿을 수 있는 AR 점이 부족합니다.\n$supportDetails\n사진의 경계선 검출과 실제 높이 관측은 별개입니다. 그릇 전체가 보이게 하고 주변을 천천히 비춘 뒤 촬영해 주세요."}
+            check(rimSupport.size>=requiredSupport,"RIM_POINT_SPREAD") {"AR 점이 테두리 일부에만 몰려 기준면을 정할 수 없습니다.\n$supportDetails"}
+        }
+        val plane=contour?.plane ?: try {ArVolume.fitPlane(rimPoints)} catch(e:IllegalArgumentException) {
             throw IllegalArgumentException("그릇 기준면 측정 실패 [RIM_PLANE_FIT]\n테두리 점 ${rimPoints.size}개로 평면을 계산하지 못했습니다.\n${e.message}",e)
         }
         val tilt= Math.toDegrees(acos((-plane.normal.z).coerceIn(-1.0,1.0)))
@@ -131,8 +135,8 @@ object ArVessel {
         check(planeFailures.isEmpty(),"RIM_PLANE_QUALITY") {"테두리 점들이 안정적인 수평면을 이루지 못합니다.\n${planeFailures.joinToString("\n")}\n사용한 점=${rimPoints.size}개, 출처=$rimSource. 경계에 배경·곡면이 포함되거나 AR 깊이가 흔들렸을 수 있습니다."}
         val inlierIndices=rimPoints.indices.filter {abs(plane.normal.dot(rimPoints[it])+plane.offset)<=5.0}
         val inlierSectors=inlierIndices.map {rimSectors[it]}.toSet().size
-        check(inlierIndices.size>=12&&inlierSectors>=requiredSupport,"RIM_PLANE_SPREAD") {"평면에 맞는 점만 남기면 테두리 분포가 부족합니다. 평면 지지 점=${inlierIndices.size}개(필요 12개 이상), 구간=${inlierSectors}/${RIM_SECTORS}(필요 ${requiredSupport}구간 이상), 허용 평면 거리=5mm."}
-        val diameterMm=rimDiameterMm(d.rim,plane,::xyz)
+        if(contour==null)check(inlierIndices.size>=12&&inlierSectors>=requiredSupport,"RIM_PLANE_SPREAD") {"평면에 맞는 점만 남기면 테두리 분포가 부족합니다. 평면 지지 점=${inlierIndices.size}개(필요 12개 이상), 구간=${inlierSectors}/${RIM_SECTORS}(필요 ${requiredSupport}구간 이상), 허용 평면 거리=5mm."}
+        val diameterMm=contour?.radiusMm?.times(2) ?: rimDiameterMm(d.rim,plane,::xyz)
         val matching=match(diameterMm,d.appearance,d.registered)
         val registered=matching["registered"] as Registered?
         check(registered!=null||typeUsable(d),"REGISTERED_NO_MATCH") {"그릇 종류를 AI로 확인하지 못했고 등록한 그릇과도 맞지 않습니다. 테두리 지름=${number(diameterMm)}mm, 등록 그릇 ${d.registered.size}개, 사유=${matching["reason"]}."}
@@ -143,7 +147,7 @@ object ArVessel {
         val center=food.flatten().let {ps->Pair(ps.map {it.first}.average(),ps.map {it.second}.average())}
         val ray=xyz(center.first,center.second,1.0)
         var leaveSectorOutMaxMm=0.0
-        if(reconstructed!=null) {
+        if(reconstructed!=null&&contour==null) {
             val distance= -plane.offset/plane.normal.dot(ray)
             for(sector in rimSupport) {
                 val remaining=rimPoints.filterIndexed {i,_->rimSectors[i]!=sector}
@@ -158,19 +162,28 @@ object ArVessel {
         }
         val rimDistance= -plane.offset/plane.normal.dot(ray)
         val bottomDistance= -bottomOffset/plane.normal.dot(ray)
-        check(rimDistance in 100.0..1000.0 && bottomDistance in 100.0..1000.0,"VESSEL_DISTANCE") {"계산한 거리가 측정 범위를 벗어났습니다. 테두리=${number(rimDistance)}mm, 바닥=${number(bottomDistance)}mm(각 100~1000mm). 그릇 깊이=${number(depthMm/10)}cm."}
+        check(rimDistance in 100.0..1000.0 && (geometryOnly || bottomDistance in 100.0..1000.0),"VESSEL_DISTANCE") {"계산한 거리가 측정 범위를 벗어났습니다. 테두리=${number(rimDistance)}mm, 바닥=${number(bottomDistance)}mm(각 100~1000mm). 그릇 깊이=${number(depthMm/10)}cm."}
         val area=food.sumOf(::polygonArea)*f.imageWidth*f.imageHeight*(bottomDistance/f.fx)*(bottomDistance/f.fy)/100
         val useDepth=reconstructed==null&&foodPoints.size>=20 && foodPixels>0 && foodPoints.size.toDouble()/foodPixels>=.3
         val samples=if(useDepth||reconstructed!=null)foodPoints else features.filter {p-> p.z>0 && uv(p).let {ArVolume.mask(it.first,it.second,food)}}
         // Sparse points on a single textured corner do not represent the whole dish.
         val cells=samples.map {p->uv(p).let {Pair((it.first*8).toInt(),(it.second*8).toInt())}}.toSet()
         val enough=if(useDepth)true else samples.size>=12 && cells.size>=4
+        if(geometryOnly||contour!=null)
+            check(enough,"CAPTURE_SURFACE") {"${if(contour!=null)"윤곽 기준면은 확보했으나 " else ""}음식 표면 관측점 ${samples.size}개·${cells.size}칸. 깊이 20점·30% 또는 복원/특징점 12개·4칸 이상이 필요합니다."}
+        if(geometryOnly) {
+            val result=mapOf("path" to if(contour!=null)"contour_geometry" else if(reconstructed!=null)"multiview_geometry" else if(useDepth)"depth_geometry" else "feature_geometry",
+                "targetSamples" to samples.size,"targetCells" to cells.size,"rimSamples" to rimPoints.size,
+                "rimSupportedSectors" to rimSupport.size,"rimRmseMm" to plane.rmse,"volumeValidated" to false)
+            return if(contour==null)result else result - setOf("rimSamples","rimSupportedSectors","rimRmseMm") +
+                mapOf("contourEvidence" to contour.evidence())
+        }
         val signed=samples.map {plane.normal.dot(it)+bottomOffset}
         check(!enough || signed.count {it< -5}.toDouble()/signed.size<=.2,"FOOD_BELOW_BOTTOM") {"음식 관측점 중 ${signed.count {it< -5}}/${signed.size}개(${number(signed.count {it< -5}.toDouble()/signed.size*100)}%)가 추정 바닥보다 5mm 넘게 아래에 있습니다(허용 20% 이하). 그릇 종류·기본 깊이 또는 기준면 위치가 실제와 맞지 않을 수 있습니다."}
         val height=if(enough)signed.map {it.coerceIn(0.0,300.0)}.average().takeIf {it>=1}?.div(10) else null
         val mm=bottomDistance/((f.fx+f.fy)/2)
         val reference=mapOf("vesselType" to d.type,"internalDepthCm" to depthMm/10,
-            "depthBasis" to if(registered!=null)"registered_empty_scan_v1" else "category_default_v2","applied" to true,"rimSource" to rimSource,
+            "depthBasis" to if(registered!=null)"registered_empty_scan_v1" else "category_default_v2","applied" to true,"rimSource" to if(contour!=null)"CONTOUR" else rimSource,
             "rimDiameterMm" to diameterMm,"registeredVesselId" to registered?.id,"registeredVesselName" to registered?.name,
             "registeredMatch" to matching.filterKeys {it!="registered"},
             "rimDistanceMm" to rimDistance,"bottomDistanceMm" to bottomDistance,"rimSamples" to rimPoints.size,
@@ -185,10 +198,14 @@ object ArVessel {
             "bottomModel" to "flat_bottom_approximation",
             "volumeValidated" to false)
         val depthKind=if(registered!=null)"registered_depth" else "default_depth"
-        return mapOf("distanceMm" to bottomDistance,"distanceSource" to (if(reconstructed==null)"vessel_rim_" else "multiview_rim_")+depthKind,
+        val provenance=if(contour==null)reference else reference -
+            setOf("rimSamples","rimRmseMm","rimInliers","rimBandWidthPx","leaveSectorOutMaxCenterChangeMm",
+                "rimSectorCount","rimSupportedSectors","rimInlierSectors","rimInlierSamples") +
+            mapOf("rimSampling" to "circle_contour_pose_v1","contourEvidence" to contour.evidence())
+        return mapOf("distanceMm" to bottomDistance,"distanceSource" to (if(contour!=null)"contour_rim_" else if(reconstructed==null)"vessel_rim_" else "multiview_rim_")+depthKind,
             "areaCm2" to area,"mmPerPixel" to mm,"photoWidthCm" to f.imageWidth*mm/10,"photoHeightCm" to f.imageHeight*mm/10,
             "measuredHeightCm" to height,"measuredHeightSource" to if(reconstructed!=null)"MULTIVIEW" else if(useDepth)"DEPTH" else "FEATURE_POINTS",
-            "measuredHeightSamples" to samples.size,"vesselReference" to reference)
+            "measuredHeightSamples" to samples.size,"vesselReference" to provenance)
     }
     /** Equal-area diameter of the rim polygon projected onto the rim plane (mm). */
     internal fun rimDiameterMm(rim:List<Pair<Double,Double>>,plane:ArVolume.Plane,xyz:(Double,Double,Double)->ArVolume.V):Double {

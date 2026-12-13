@@ -85,6 +85,40 @@ object ArContourGeometry {
             doubleArrayOf(p.x/100,p.y/100,p.z/100,view.radiusPixels*z/sqrt(view.camera.fx*view.camera.fy)/100,0.0,0.0)
         }
     }
+    /** Associate edge layers across views before applying every existing 3D stability gate. */
+    fun reconstructCandidates(candidates:List<List<View>>,reference:ArMultiviewGeometry.Camera):Pair<Result,List<View>> {
+        require(candidates.size in 5..10&&candidates.all {it.isNotEmpty()}) {"[CONTOUR_VIEWS] 실제 경계가 관측된 사진 5장 이상이 필요합니다."}
+        val accepted=mutableListOf<Pair<Result,List<View>>>();val seen=mutableSetOf<List<Int>>();val failures=mutableListOf<String>()
+        val nextSelection=mutableMapOf<List<View>,List<View>>()
+        for(rank in 0..2) {
+            var selected=candidates.map {it[min(rank,it.lastIndex)]}
+            if(candidates.any {it.size>1}) {
+                for(iteration in 0 until 4) {
+                    val next=nextSelection.getOrPut(selected) {
+                        val hypothesis=starts(selected,reference).map {fit(selected,reference,it)}.minBy {it.cost}
+                        candidates.map {options->options.minBy {v->
+                            val r=residual(hypothesis.p,listOf(v),reference).map(::abs)
+                            r.average()+percentile(r.toDoubleArray(),.95)}}
+                    }
+                    if(next==selected)break
+                    selected=next
+                }
+            }
+            val signature=selected.mapIndexed {i,v->candidates[i].indexOf(v)}
+            if(!seen.add(signature))continue
+            try {accepted.add(reconstruct(selected,reference) to selected)}catch(e:IllegalArgumentException) {failures.add(e.message.orEmpty())}
+        }
+        require(accepted.isNotEmpty()) {"[CONTOUR_ASSOCIATION] 사진 간 동일 경계 조합이 기준면 검사를 통과하지 못했습니다. ${failures.joinToString(" / ")}"}
+        // Prefer the outermost *fully validated* layer; no predicted outline replaces image observations.
+        val outer=accepted.maxBy {it.first.radiusMm}
+        require(accepted.all {(r,_)->
+            val delta=r.center-outer.first.center
+            val sideways=(delta-outer.first.normal*delta.dot(outer.first.normal)).length()
+            val angle=Math.toDegrees(acos(r.normal.dot(outer.first.normal).coerceIn(-1.0,1.0)))
+            sideways<=5&&angle.isFinite()&&angle<=2
+        }) {"[CONTOUR_AMBIGUOUS] 서로 다른 중심 또는 평면의 경계 조합이 함께 맞아 대상 테두리를 확정하지 못했습니다."}
+        return outer
+    }
     fun reconstruct(views:List<View>,reference:ArMultiviewGeometry.Camera):Result {
         require(views.size in 5..10&&views.map {it.camera.id}.distinct().size==views.size) {"[CONTOUR_VIEWS] 안정성 검사를 위해 서로 다른 사진 5장 이상이 필요합니다. 확보=${views.size}장."}
         require(views.all {v->v.points.size in 32..200&&v.radiusPixels>0&&v.points.all {it.first.isFinite()&&it.second.isFinite()}}) {"[CONTOUR_INPUT] 유효한 테두리 좌표가 부족합니다."}
@@ -95,7 +129,9 @@ object ArContourGeometry {
         require(c.z in 100.0..1000.0&&diameter in 30.0..500.0&&-n.z>=cos(Math.toRadians(10.0))) {"[CONTOUR_SHAPE] 원형 테두리의 거리·지름·기울기를 안정적으로 구하지 못했습니다."}
         require(fits.all {(center(it.p)-c).length()<=3&&abs(it.p[3]-p[3])*200<=2}) {"[CONTOUR_SCALE] 시작 거리마다 결과가 달라 실제 축척을 확정할 수 없습니다."}
         val errors=residual(p,views,reference).map(::abs).toDoubleArray();val mean=errors.average()
-        require(mean<=1.5&&views.all {percentile(residual(p,listOf(it),reference).map(::abs).toDoubleArray(),.95)<=4}) {"[CONTOUR_REPROJECTION] 사진 간 테두리가 같은 원형 평면에 맞지 않습니다. 평균 오차=${"%.2f".format(java.util.Locale.ROOT,mean)}px."}
+        val viewErrors=views.map {it.camera.id to percentile(residual(p,listOf(it),reference).map(::abs).toDoubleArray(),.95)}
+        val worst=viewErrors.maxBy {it.second}
+        require(mean<=1.5&&worst.second<=4) {"[CONTOUR_REPROJECTION] 사진 간 테두리가 같은 원형 평면에 맞지 않습니다. 평균 오차=${"%.2f".format(java.util.Locale.ROOT,mean)}px(허용 1.50), 최대 사진 P95=${"%.2f".format(java.util.Locale.ROOT,worst.second)}px(허용 4.00), 해당 사진=${worst.first}."}
         var maxCenter=0.0;var maxDiameter=0.0;var maxNormal=0.0;var maxHeldout=0.0
         for(excluded in views) {
             val kept=views.filter {it!==excluded}

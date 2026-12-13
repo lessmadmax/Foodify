@@ -9,11 +9,18 @@ import kotlin.math.abs
 
 /** Exports one matched RGB/depth frame. Scene depth is not food height or mass. */
 object ArCaptureExport {
-    fun export(root: File, name: String): Map<String, Any> {
+    fun export(root: File, name: String, purpose:String=ArCaptureQuality.PHOTO): Map<String, Any> {
         require(name.matches(Regex("[a-fA-F0-9-]{36}")))
         val directory = File(root, name)
         val session = JSONObject(File(directory, "session.json").readText())
         require(session.isNull("error")) { "AR 저장이 완료되지 않았습니다. 다시 촬영해 주세요." }
+        val strict=purpose!=ArCaptureQuality.PHOTO
+        val quality=session.optJSONObject("captureQuality")
+        if(strict)require(quality!=null&&ArCapturePolicy.exportable(mapOf(
+            "version" to quality.optString("version"),"status" to quality.optString("status"),"purpose" to quality.optString("purpose")),purpose)) {
+            "[CAPTURE_QUALITY] 현재 계산 방식의 촬영 검사를 통과하지 않은 자료입니다. 다시 촬영해 주세요."
+        }
+        val reference=if(strict)quality!!.getString("referenceFrame")else null
         val candidates = directory.listFiles().orEmpty().filter { it.isDirectory }.mapNotNull { frame ->
             runCatching {
                 val meta = JSONObject(File(frame, "metadata.json").readText())
@@ -22,7 +29,7 @@ object ArCaptureExport {
                 val imageAge = abs(frameTime - meta.getString("cameraTimestampNs").toLong()) / 1e6
                 val pixels = meta.getInt("depthWidth") * meta.getInt("depthHeight")
                 val coverage = meta.getInt("confidentPixels").toDouble() / pixels
-                if (depthAge < -5 || depthAge > ArTiming.MAX_SOURCE_AGE_MS || imageAge > 50 || meta.getString("trackingState") != "TRACKING") null
+                if ((strict&&frame.name!=reference)||(!strict&&(depthAge < -5 || depthAge > ArTiming.MAX_SOURCE_AGE_MS)) || imageAge > 50 || meta.getString("trackingState") != "TRACKING") null
                 else Triple(frame, meta, coverage)
             }.getOrNull()
         }

@@ -48,4 +48,29 @@ class ArContourGeometryTest {
         assertEquals("circle_contour_pose_v1",scan["rimMethod"])
         assertFalse(scan.containsKey("rimRmseMm"));assertFalse(scan.containsKey("rimSamples"))
     }
+    @Test fun edgeLayerAssociationDoesNotAlwaysSelectLargestOutlineInEachPhoto() {
+        val good=views()
+        val candidates=good.mapIndexed {i,v->
+            val bad=v.copy(points=v.points.map {(x,y)->x+(if(i%2==0)10 else -10) to y},radiusPixels=v.radiusPixels+3)
+            if(i%2==0)listOf(bad,v)else listOf(v,bad)}
+        val (result,selected)=ArContourGeometry.reconstructCandidates(candidates,reference)
+        assertEquals(80.0,result.radiusMm,.05)
+        assertEquals(good,selected)
+    }
+    @Test fun candidateAssociationCannotMakeInconsistentPhotosValid() {
+        val bad=views().mapIndexed {i,v->v.copy(points=v.points.map {it.first+i*i*4 to it.second})}
+        assertThrows(IllegalArgumentException::class.java) {ArContourGeometry.reconstructCandidates(bad.map {listOf(it)},reference)}
+    }
+    @Test fun oneEdgePerPhotoUsesTheSameValidatedPlane() {
+        val observations=views()
+        val direct=ArContourGeometry.reconstruct(observations,reference)
+        val (associated,selected)=ArContourGeometry.reconstructCandidates(observations.map {listOf(it)},reference)
+        assertEquals(direct,associated)
+        assertEquals(observations,selected)
+    }
+    @Test fun twoDifferentConsistentObjectsAreRejectedAsAmbiguous() {
+        val candidates=views().map {v->listOf(v,v.copy(points=v.points.map {it.first+20 to it.second},center=v.center.first+20 to v.center.second))}
+        val error=assertThrows(IllegalArgumentException::class.java) {ArContourGeometry.reconstructCandidates(candidates,reference)}
+        assertTrue(error.message!!.contains("[CONTOUR_AMBIGUOUS]"))
+    }
 }

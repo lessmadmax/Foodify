@@ -18,8 +18,8 @@ public class MealService {
     private final JdbcTemplate db; private final Json json; private final FoodService foods; private final FoodCategoryService categories;
     public MealService(JdbcTemplate db,Json json,FoodService foods,FoodCategoryService categories) {this.db=db;this.json=json;this.foods=foods;this.categories=categories;}
     /**
-     * AR weight: the app sends only the measured volume; the server picks the density from the
-     * matched food's official major category (DensityGroups) and computes grams.
+     * AR weight: the server picks a density using the food name and official major category,
+     * then computes grams from the measured volume.
      */
     public static final int HEIGHT_CALLS=3;
     public static final double MAX_AREA_CM2=2000, MAX_HEIGHT_CM=30;
@@ -29,7 +29,8 @@ public class MealService {
         String foodId=Objects.toString(resolved.get("foodId"),"");
         String major=categories.majorOf(foodId);
         var out=new LinkedHashMap<String,Object>();
-        out.put("foodId",foodId); out.put("majorCategory",major); out.put("group",DensityGroups.of(major));
+        out.put("foodId",foodId); out.put("majorCategory",major);
+        out.put("group",DensityGroups.of(major,Objects.toString(resolved.get("name"),"")));
         return out;
     }
     private static java.math.BigDecimal gramsOf(double volume,DensityGroups.Group group) {
@@ -104,7 +105,7 @@ public class MealService {
             }
         }
         m.put("holdReasons",reasons); m.put("majorCategory",major); m.put("densityGroup",group.id()); m.put("densityGroupLabel",group.label());
-        m.put("densityGPerMl",group.density()); m.put("densityBasis",group.basis()); m.put("densitySource","FAO/INFOODS Density Database v2.0");
+        m.put("densityGPerMl",group.density()); m.put("densityBasis",group.basis()); m.put("densitySource",group.source());
         m.put("volumeValidated",false); m.put("measuredAt",System.currentTimeMillis());
         return m;
     }

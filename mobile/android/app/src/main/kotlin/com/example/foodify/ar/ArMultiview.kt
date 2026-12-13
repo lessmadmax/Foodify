@@ -12,6 +12,23 @@ import kotlin.math.*
 object ArMultiview {
     data class Result(val camera:ArMultiviewGeometry.Camera,val points:List<ArVolume.V>,
                       val frameIds:List<String>,val tracks:Int,val baselineMm:Double,val elapsedMs:Long)
+    internal class WorldTracks(private val cameras:List<ArMultiviewGeometry.Camera>,
+                               private val stable:List<ArMultiviewGeometry.Point>,
+                               private val baselineMm:Double,private val elapsedMs:Long) {
+        fun project(referenceId:String):Result {
+            val ref=cameras.firstOrNull {it.id==referenceId}
+                ?: throw IllegalArgumentException("[MULTIVIEW_REFERENCE] 기준 사진의 카메라 위치를 확인하지 못했습니다.")
+            val cells=mutableSetOf<Pair<Int,Int>>()
+            val points=mutableListOf<ArVolume.V>()
+            for(p in stable) {
+                val xy=ref.project(p.world) ?: continue
+                if(xy.first !in 0.0..<ref.width.toDouble()||xy.second !in 0.0..<ref.height.toDouble())continue
+                if(cells.add(Pair(floor(xy.first/2).toInt(),floor(xy.second/2).toInt())))points.add(ref.pose.camera(p.world))
+            }
+            require(points.size>=12) {"[MULTIVIEW_TRACKS] 3시점·재투영·제외 시점 검사를 통과한 고유 점=${points.size}개(필요 12개 이상)."}
+            return Result(ref,points,cameras.map {it.id},stable.size,baselineMm,elapsedMs)
+        }
+    }
     private data class Image(val camera:ArMultiviewGeometry.Camera,val keypoints:Array<KeyPoint>,val descriptors:Mat)
     private data class Edge(val error:Double,val a:Int,val ka:Int,val b:Int,val kb:Int)
     internal fun readCamera(folder:File):ArMultiviewGeometry.Camera {
@@ -27,7 +44,9 @@ object ArMultiview {
         return ArMultiviewGeometry.Camera(folder.name,ArFusion.Pose(values("translationMetres"),values("rotationQuaternionXyzw")),
             w,h,focal.getDouble(0),focal.getDouble(1),principal.getDouble(0),principal.getDouble(1))
     }
-    fun reconstruct(reference:File,folders:List<File>):Result {
+    fun reconstruct(reference:File,folders:List<File>):Result = buildTracks(folders).project(reference.name)
+
+    internal fun buildTracks(folders:List<File>):WorldTracks {
         val started=System.nanoTime()
         require(folders.size in 3..10) {"[MULTIVIEW_FRAMES] 서로 다른 위치에서 촬영한 사진이 3장 이상 필요합니다."}
         val loaded=try {OpenCVLoader.initLocal()}catch(e:LinkageError) {false}
@@ -55,7 +74,6 @@ object ArMultiview {
                 if(image!=null)images.add(image)
             }
             require(images.size>=3) {"[MULTIVIEW_FRAMES] 시각·추적 검사를 통과한 사진=${images.size}장(필요 3장 이상)."}
-            val ref=images.firstOrNull {it.camera.id==reference.name} ?: throw IllegalArgumentException("[MULTIVIEW_REFERENCE] 기준 사진의 카메라 위치를 확인하지 못했습니다.")
             val maxBaseline=images.maxOf {a->images.maxOf {b->(a.camera.center-b.camera.center).length()}}
             require(maxBaseline>=5.0) {"[MULTIVIEW_BASELINE] 카메라 이동 폭=${"%.2f".format(java.util.Locale.ROOT,maxBaseline)}mm(필요 5mm 이상)."}
             fun observation(i:Int,k:Int)=ArMultiviewGeometry.Observation(images[i].camera,images[i].keypoints[k].pt.let {Pair(it.x,it.y)})
@@ -100,14 +118,7 @@ object ArMultiview {
             }
             val stable=members.values.mapNotNull {m->ArMultiviewGeometry.stable(m.entries.sortedBy {it.key}.map {observation(it.key,it.value)})}
                 .sortedWith(compareByDescending<ArMultiviewGeometry.Point> {it.views}.thenBy {it.heldoutPx}.thenBy {it.shiftMm}.thenBy {it.reprojectionPx})
-            val cells=mutableSetOf<Pair<Int,Int>>();val points=mutableListOf<ArVolume.V>()
-            for(p in stable) {
-                val xy=ref.camera.project(p.world) ?: continue
-                if(xy.first !in 0.0..<ref.camera.width.toDouble()||xy.second !in 0.0..<ref.camera.height.toDouble())continue
-                if(cells.add(Pair(floor(xy.first/2).toInt(),floor(xy.second/2).toInt())))points.add(ref.camera.pose.camera(p.world))
-            }
-            require(points.size>=12) {"[MULTIVIEW_TRACKS] 3시점·재투영·제외 시점 검사를 통과한 고유 점=${points.size}개(필요 12개 이상)."}
-            return Result(ref.camera,points,images.map {it.camera.id},stable.size,maxBaseline,(System.nanoTime()-started)/1_000_000)
+            return WorldTracks(images.map {it.camera},stable,maxBaseline,(System.nanoTime()-started)/1_000_000)
         }finally {images.forEach {it.descriptors.release()};sift.clear();matcher.clear()}
     }
 }

@@ -121,6 +121,25 @@ class ArVesselTest {
         val r=ArVessel.scale(frame(),food,vessel,reconstructed=edgeFeatures())
         assertNull(r["measuredHeightCm"])
     }
+    @Test fun contourRimUsesRegisteredDepthAndIndependentlyObservedFoodSurface() {
+        val pose=ArFusion.Pose(doubleArrayOf(0.0,0.0,0.0),doubleArrayOf(0.0,0.0,0.0,1.0))
+        val camera=ArMultiviewGeometry.Camera("frame-00",pose,640,480,600.0,600.0,320.0,240.0)
+        val contour=ArContourGeometry.Result(camera,ArVolume.V(0.0,0.0,300.0),
+            ArVolume.V(0.0,0.0,-1.0),90.0,6,.5,1.0,1.0,1.0,.5)
+        val bowl=ArVessel.Registered("registered","회색 그릇",40.0,180.0,hist(5))
+        val detection=vessel.copy(registered=listOf(bowl),appearance=hist(5))
+        val result=ArVessel.scale(frame(0),food,detection,reconstructed=reconstructedFood(310.0),contour=contour)
+        val reference=result["vesselReference"] as Map<*,*>
+        assertEquals("CONTOUR",reference["rimSource"])
+        assertEquals("registered",reference["registeredVesselId"])
+        assertEquals(340.0,reference["bottomDistanceMm"] as Double,.01)
+        assertEquals(3.0,result["measuredHeightCm"] as Double,.01)
+        assertFalse(reference.containsKey("rimRmseMm"))
+        val failure=assertThrows(IllegalArgumentException::class.java) {
+            ArVessel.scale(frame(),food,detection,reconstructed=emptyList(),contour=contour)
+        }
+        assertTrue(failure.message!!.contains("[CAPTURE_SURFACE]"))
+    }
     @Test fun multiviewRetainsBelowBottomGate() {
         val e=assertThrows(IllegalArgumentException::class.java) {
             ArVessel.scale(frame(),food,vessel,reconstructed=edgeFeatures()+reconstructedFood(soupBottom+10))
